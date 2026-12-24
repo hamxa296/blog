@@ -1,5 +1,4 @@
-export const SITE_NAME = 'GIKI Chronicles';
-export const SITE_URL = 'https://gikichronicles.com';
+import { SITE_NAME, SITE_URL } from './site';
 
 export interface PageMeta {
   title: string;

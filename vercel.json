@@ -40,7 +40,27 @@
     { "source": "/admin.html", "destination": "/cms", "permanent": true },
     { "source": "/admin-access.html", "destination": "/cms", "permanent": true }
   ],
+  "functions": {
+    "api/article-preview.ts": {
+      "includeFiles": "dist/index.html"
+    }
+  },
   "rewrites": [
+    {
+      "source": "/posts/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|Facebot|WhatsApp/|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|SkypeUriPreview|Pinterestbot|redditbot|Snap URL Preview|Cardyb|Mastodon/|Iframely|Embedly).*"
+        }
+      ],
+      "destination": "/api/article-preview?id=:id"
+    },
+    {
+      "source": "/sitemap-articles.xml",
+      "destination": "/api/article-sitemap"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"

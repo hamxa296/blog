@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://gikichronicles.com/sitemap.xml
+Sitemap: https://www.gikichronicles.com/sitemap.xml
+Sitemap: https://www.gikichronicles.com/sitemap-articles.xml

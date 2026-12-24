@@ -1,5 +1,9 @@
 {
   "files": [],
+  // Vercel compiles the functions in `api/` with these options, not with tsconfig.node.json.
+  "compilerOptions": {
+    "types": ["node"]
+  },
   "references": [
     { "path": "./tsconfig.app.json" },
     { "path": "./tsconfig.node.json" }
