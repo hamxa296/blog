@@ -1,10 +1,15 @@
 rules_version = '2';
 
+// These rules are the only thing protecting the data, because the site talks to the database
+// straight from the browser. `npm run test:rules` tests them. Merging to `main` does NOT publish
+// them: paste this file into Firebase console > Firestore Database > Rules, or run
+// `npx firebase-tools deploy --only firestore:rules`.
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
     // ---------------------------------------------------------------
-    // Helper functions
+    // Who is asking
     // ---------------------------------------------------------------
 
     function isAuthenticated() {
@@ -15,15 +20,14 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == userId;
     }
 
-    // Admin check: trusts isAdmin field stored in the user document.
-    // The write rules below prevent normal users from setting that field themselves.
-    function isAdmin() {
-      return request.auth != null &&
-             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    // The signed-in user's own record, or an empty one when it doesn't exist yet.
+    function myRecord() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return exists(path) ? get(path).data : {};
     }
 
-    // Bootstrap admin UIDs — always trusted as admins regardless of their document.
+    // Bootstrap admin UIDs: always trusted as admins, whatever their record says.
+    // Keep this list the same as ADMIN_UIDS in src/services/firebase.ts.
     function isBootstrapAdmin() {
       return request.auth != null && request.auth.uid in [
         "DNDjKZRt0yQNh4d3inNchRcs0oY2",
@@ -33,27 +37,61 @@ service cloud.firestore {
       ];
     }
 
-    function isTrustedAdmin() {
-      return isBootstrapAdmin() || isAdmin();
+    // Signed in and not blocked. Everything a member can write goes through this check.
+    function isActiveMember() {
+      return request.auth != null &&
+             (isBootstrapAdmin() || myRecord().get('isBlocked', false) != true);
     }
 
-    function getUserRole() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    // Only admins can set isAdmin and role; the rules for users below see to that.
+    function isTrustedAdmin() {
+      return isBootstrapAdmin() ||
+             (isActiveMember() && myRecord().get('isAdmin', false) == true);
+    }
+
+    function isStaffRole(role) {
+      return role in ['admin', 'editor', 'moderator'];
     }
 
     function isStaff() {
-      return request.auth != null &&
-             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-             (
-               isTrustedAdmin() ||
-               getUserRole() in ['admin', 'editor', 'moderator']
-             );
+      return isTrustedAdmin() ||
+             (isActiveMember() && isStaffRole(myRecord().get('role', 'author')));
     }
 
-    // True when the incoming write does NOT touch privileged fields.
-    function notChangingPrivilegedFields() {
-      return !request.resource.data.diff(resource.data).affectedKeys()
-               .hasAny(['isAdmin', 'isBlocked', 'role']);
+    // ---------------------------------------------------------------
+    // What they are writing
+    // ---------------------------------------------------------------
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function isText(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    function isOptionalText(field, maxLength) {
+      return !(field in incoming()) || incoming()[field] == null ||
+             isText(incoming()[field], maxLength);
+    }
+
+    function myEmail() {
+      return request.auth.token.get('email', '');
+    }
+
+    // The names the site can show for this person: the one on their account or their record,
+    // the start of their email address, or the site's own stand-ins.
+    function isMyName(name) {
+      return name is string && name.size() > 0 && (
+        name in ['Anonymous', 'Author', 'Editor', 'Member', 'User'] ||
+        name == request.auth.token.get('name', '') ||
+        name == myEmail().split('@')[0] ||
+        name == myRecord().get('displayName', '')
+      );
     }
 
     // ---------------------------------------------------------------
@@ -74,54 +112,77 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /users/{userId} {
-      allow read: if true;
+      // Records hold email addresses, so members see their own and staff see all. Members can also
+      // see staff, because the author's browser picks the editor and emails them.
+      allow read: if isOwner(userId)
+                  || isStaff()
+                  || (isActiveMember() && isStaffRole(resource.data.role));
 
-      // Anyone can create their own user document during sign-up/sign-in,
-      // but they cannot give themselves admin, blocked, or elevated role fields.
-      allow create: if isAuthenticated() && isOwner(userId) && (
+      // Anyone can create their own record when they sign up, without any special powers.
+      allow create: if isOwner(userId) && (
         isTrustedAdmin() ||
         (
-          !('isAdmin' in request.resource.data) &&
-          !('isBlocked' in request.resource.data) &&
-          !(request.resource.data.get('role', 'author') in ['admin', 'editor', 'moderator'])
+          !incoming().keys().hasAny(['isAdmin', 'isBlocked', 'editorialLoad']) &&
+          incoming().get('role', 'author') in ['author', 'user'] &&
+          incoming().get('email', '') in ['', myEmail()]
         )
       );
 
-      // Users can update their own profile but cannot change privileged fields.
-      // Admins can update any profile (including setting isAdmin / role).
-      allow update: if isAuthenticated() && (
-        (isOwner(userId) && notChangingPrivilegedFields()) ||
-        isTrustedAdmin()
+      // Members can edit their own profile, but not their powers or someone else's address.
+      // Editors can also correct the count of articles they have open.
+      allow update: if isTrustedAdmin() || (
+        isOwner(userId) && isActiveMember() &&
+        !changedKeys().hasAny(['uid', 'isAdmin', 'isBlocked', 'role']) &&
+        (!changedKeys().hasAny(['email']) || incoming().email == myEmail()) &&
+        (!changedKeys().hasAny(['editorialLoad']) || isStaff())
       );
 
       allow delete: if isTrustedAdmin();
 
       // Sub-collections (packing lists, bookmarks, etc.)
       match /{subcollection}/{document} {
-        allow read, write: if isAuthenticated() && (isOwner(userId) || isTrustedAdmin());
+        allow read, write: if isOwner(userId) || isTrustedAdmin();
       }
     }
 
     // ---------------------------------------------------------------
-    // Profiles / UserProfiles (legacy compatibility)
+    // Profiles / UserProfiles (left over from the old site; the current one uses `users`)
     // ---------------------------------------------------------------
 
     match /profiles/{userId} {
-      allow read: if true;
-      allow write: if isAuthenticated() && (isOwner(userId) || isTrustedAdmin());
+      allow read, write: if isTrustedAdmin() || (isOwner(userId) && isActiveMember());
     }
 
     match /userProfiles/{userId} {
-      allow read: if true;
-      allow write: if isAuthenticated() && (isOwner(userId) || isTrustedAdmin());
+      allow read, write: if isTrustedAdmin() || (isOwner(userId) && isActiveMember());
     }
 
     // ---------------------------------------------------------------
-    // Posts — editorial review pipeline
+    // Posts: editorial review pipeline
     // ---------------------------------------------------------------
 
     match /posts/{postId} {
-      // Public: approved only. Authors: own posts. Staff / assigned editor: all.
+      function isAuthor() {
+        return isActiveMember() && resource.data.authorId == request.auth.uid;
+      }
+
+      // What an author may change on their own article. The byline, the editor's feedback, the
+      // review and the publishing dates are not on the list.
+      function authorChangesOnly() {
+        return changedKeys().hasOnly([
+          'title', 'content', 'description', 'photoUrl', 'genre', 'tags', 'language',
+          'authorEmail', 'updatedAt', 'status',
+          'assignedEditorId', 'assignedEditorName', 'assignedEditorEmail', 'assignedAt'
+        ]);
+      }
+
+      // Submitting picks an editor, but an author can't swap the one they already have.
+      function keepsEditor() {
+        return resource.data.get('assignedEditorId', '') == '' ||
+               incoming().get('assignedEditorId', '') == resource.data.assignedEditorId;
+      }
+
+      // Public: published only. Authors: their own. Staff and the assigned editor: all.
       allow read: if resource.data.status == 'approved'
                   || (isAuthenticated() && (
                       request.auth.uid == resource.data.authorId
@@ -129,35 +190,36 @@ service cloud.firestore {
                       || isStaff()
                   ));
 
-      // Authors can create posts, but cannot self-approve or self-feature.
-      allow create: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        (
-          request.resource.data.authorId == request.auth.uid &&
-          request.resource.data.get('status', 'pending') in ['pending', 'draft'] &&
-          request.resource.data.get('isFeatured', false) == false
-        )
+      // Authors can start articles, but not publish, feature or review them.
+      allow create: if isTrustedAdmin() || (
+        isActiveMember() &&
+        incoming().keys().hasOnly([
+          'title', 'content', 'description', 'photoUrl', 'genre', 'tags', 'language',
+          'authorId', 'authorName', 'authorEmail', 'createdAt', 'updatedAt',
+          'status', 'isFeatured', 'feedbackHistory'
+        ]) &&
+        incoming().authorId == request.auth.uid &&
+        isMyName(incoming().authorName) &&
+        incoming().get('authorEmail', '') in ['', myEmail()] &&
+        incoming().status in ['pending', 'draft'] &&
+        incoming().get('isFeatured', false) == false &&
+        incoming().get('feedbackHistory', []).size() == 0
       );
 
-      // Staff may update review fields / status.
-      // Authors may edit content when draft or changes_requested (and may resubmit to pending).
-      allow update: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        isStaff() ||
-        (
-          request.auth.uid == resource.data.authorId &&
-          resource.data.status in ['draft', 'changes_requested', 'pending', 'rejected'] &&
-          request.resource.data.get('status', resource.data.status) in ['draft', 'pending', 'changes_requested'] &&
-          request.resource.data.get('isFeatured', false) == false &&
-          request.resource.data.authorId == resource.data.authorId
-        )
+      // Staff review and edit. Authors edit until an editor opens the article.
+      allow update: if isTrustedAdmin() || (
+        isStaff() &&
+        incoming().get('authorId', '') == resource.data.get('authorId', '')
+      ) || (
+        isAuthor() &&
+        resource.data.status in ['draft', 'changes_requested', 'pending', 'rejected'] &&
+        incoming().status in ['draft', 'pending', 'changes_requested'] &&
+        authorChangesOnly() &&
+        keepsEditor() &&
+        (!changedKeys().hasAny(['authorEmail']) || incoming().authorEmail in ['', myEmail()])
       );
 
-      allow delete: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        isStaff() ||
-        (resource.data.authorId == request.auth.uid && resource.data.status == 'draft')
-      );
+      allow delete: if isStaff() || (isAuthor() && resource.data.status == 'draft');
     }
 
     // ---------------------------------------------------------------
@@ -165,16 +227,33 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /notifications/{notificationId} {
-      allow read: if isAuthenticated() && resource.data.recipientId == request.auth.uid;
-      allow update: if isAuthenticated()
-                    && resource.data.recipientId == request.auth.uid
-                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
-      allow create: if isAuthenticated();
-      allow delete: if isAuthenticated() && resource.data.recipientId == request.auth.uid;
+      // Staff can notify anyone. An author can only tell the editor assigned to their own article.
+      function mayNotify() {
+        let post = /databases/$(database)/documents/posts/$(incoming().postId);
+        return isStaff() || (
+          incoming().type in ['ARTICLE_ALLOTTED', 'ARTICLE_RESUBMITTED'] &&
+          get(post).data.authorId == request.auth.uid &&
+          get(post).data.assignedEditorId == incoming().recipientId
+        );
+      }
+
+      allow read, delete: if isOwner(resource.data.recipientId);
+      allow update: if isOwner(resource.data.recipientId) && changedKeys().hasOnly(['isRead']);
+      allow create: if isActiveMember() &&
+        incoming().keys().hasOnly([
+          'recipientId', 'senderId', 'senderName', 'postId', 'postTitle', 'type', 'message',
+          'isRead', 'createdAt'
+        ]) &&
+        incoming().senderId == request.auth.uid &&
+        (isTrustedAdmin() || isMyName(incoming().senderName)) &&
+        incoming().isRead == false &&
+        incoming().createdAt == request.time &&
+        isText(incoming().message, 2000) &&
+        mayNotify();
     }
 
     // ---------------------------------------------------------------
-    // Mail trigger queue (Firebase Trigger Email extension)
+    // Mail trigger queue (Firebase Trigger Email extension; the site doesn't use it)
     // ---------------------------------------------------------------
 
     match /mail/{mailId} {
@@ -187,34 +266,39 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /galleryPhotos/{photoId} {
-      allow read: if true;
+      function isUploader() {
+        return isActiveMember() && resource.data.uploaderId == request.auth.uid;
+      }
 
-      // Uploaders can create, but cannot self-approve or self-highlight.
-      allow create: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        (
-          request.resource.data.uploaderId == request.auth.uid &&
-          request.resource.data.get('status', 'pending') == 'pending' &&
-          request.resource.data.get('isHighlighted', false) == false
-        )
+      // Public: approved only. Pending and rejected photos: the uploader and staff.
+      allow read: if resource.data.status == 'approved'
+                  || isOwner(resource.data.uploaderId)
+                  || isStaff();
+
+      // Members can upload, but not approve or highlight their own photos.
+      allow create: if isTrustedAdmin() || (
+        isActiveMember() &&
+        incoming().keys().hasOnly([
+          'imageUrl', 'fullSizeUrl', 'caption', 'category', 'cloudinaryId',
+          'uploaderName', 'uploaderId', 'isHighlighted', 'status', 'createdAt'
+        ]) &&
+        incoming().uploaderId == request.auth.uid &&
+        isMyName(incoming().uploaderName) &&
+        incoming().status == 'pending' &&
+        incoming().get('isHighlighted', false) == false &&
+        incoming().imageUrl.matches('https://.*') && isText(incoming().imageUrl, 2000) &&
+        incoming().fullSizeUrl.matches('https://.*') && isText(incoming().fullSizeUrl, 2000) &&
+        isOptionalText('caption', 500)
       );
 
-      allow update: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        isStaff() ||
-        (
-          resource.data.uploaderId == request.auth.uid &&
-          resource.data.status in ['pending', 'rejected'] &&
-          request.resource.data.get('status', resource.data.status) == resource.data.status &&
-          request.resource.data.get('isHighlighted', false) == false
-        )
+      allow update: if isStaff() || (
+        isUploader() &&
+        resource.data.status in ['pending', 'rejected'] &&
+        changedKeys().hasOnly(['caption', 'category'])
       );
 
-      allow delete: if isAuthenticated() && (
-        isTrustedAdmin() ||
-        isStaff() ||
-        (resource.data.uploaderId == request.auth.uid && resource.data.status in ['pending', 'rejected'])
-      );
+      allow delete: if isStaff() ||
+                    (isUploader() && resource.data.status in ['pending', 'rejected']);
     }
 
     // ---------------------------------------------------------------
@@ -223,9 +307,22 @@ service cloud.firestore {
 
     match /comments/{commentId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() &&
-        (resource.data.authorId == request.auth.uid || isTrustedAdmin() || isStaff());
+
+      // Under your own name, on a published article, with everything the page needs to show it.
+      allow create: if isActiveMember() &&
+        incoming().keys().hasOnly([
+          'postId', 'authorId', 'authorName', 'authorPhotoURL', 'content', 'createdAt'
+        ]) &&
+        incoming().authorId == request.auth.uid &&
+        (isTrustedAdmin() || isMyName(incoming().authorName)) &&
+        isText(incoming().content, 2000) && incoming().content.size() > 0 &&
+        isOptionalText('authorPhotoURL', 2000) &&
+        incoming().createdAt == request.time &&
+        get(/databases/$(database)/documents/posts/$(incoming().postId)).data.status == 'approved';
+
+      allow update: if false;
+      allow delete: if isStaff() ||
+                    (isActiveMember() && resource.data.authorId == request.auth.uid);
     }
 
     // ---------------------------------------------------------------
@@ -234,21 +331,21 @@ service cloud.firestore {
 
     match /reactions/{reactionId} {
       allow read: if true;
-      allow create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() &&
-        (resource.data.userId == request.auth.uid || isTrustedAdmin());
+      allow create: if isActiveMember() && incoming().userId == request.auth.uid;
+      allow update: if isActiveMember() && resource.data.userId == request.auth.uid &&
+                    incoming().userId == request.auth.uid;
+      allow delete: if isTrustedAdmin() || isOwner(resource.data.userId);
     }
 
     // ---------------------------------------------------------------
-    // Bookmarks (top-level collection)
+    // Bookmarks (top-level collection, left over from the old site)
     // ---------------------------------------------------------------
 
     match /bookmarks/{bookmarkId} {
-      allow read: if isAuthenticated() &&
-        (resource.data.userId == request.auth.uid || isTrustedAdmin());
-      allow create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() &&
-        (resource.data.userId == request.auth.uid || isTrustedAdmin());
+      allow read, delete: if isTrustedAdmin() || isOwner(resource.data.userId);
+      allow create: if isActiveMember() && incoming().userId == request.auth.uid;
+      allow update: if isActiveMember() && resource.data.userId == request.auth.uid &&
+                    incoming().userId == request.auth.uid;
     }
 
     // ---------------------------------------------------------------
@@ -257,7 +354,7 @@ service cloud.firestore {
 
     match /events/{eventId} {
       allow read: if true;
-      allow create: if isAuthenticated();
+      allow create: if isStaff() && incoming().uploaderId == request.auth.uid;
       allow update, delete: if isTrustedAdmin();
     }
 
@@ -266,7 +363,17 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /contact_messages/{messageId} {
-      allow create: if true;
+      // The form works without signing in, so only its own fields fit, up to a sensible size.
+      allow create: if
+        incoming().keys().hasOnly([
+          'name', 'email', 'subject', 'message', 'attachmentUrl', 'createdAt'
+        ]) &&
+        isText(incoming().name, 200) &&
+        isText(incoming().email, 320) &&
+        isText(incoming().subject, 300) &&
+        isText(incoming().message, 10000) &&
+        isOptionalText('attachmentUrl', 2000) &&
+        incoming().createdAt == request.time;
       allow read, update, delete: if isTrustedAdmin();
     }
 
@@ -275,7 +382,10 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /waitlist/{docId} {
-      allow create: if true;
+      allow create: if
+        incoming().keys().hasOnly(['email', 'source', 'createdAt']) &&
+        isText(incoming().email, 320) &&
+        isOptionalText('source', 100);
       allow read, update, delete: if isTrustedAdmin();
     }
 
@@ -284,7 +394,12 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /admin_audit_log/{logId} {
-      allow read, write: if isTrustedAdmin();
+      // Staff add entries under their own address. Nobody can change or remove one.
+      allow create: if isStaff() &&
+        incoming().performerEmail in ['unknown', myEmail()] &&
+        isText(incoming().action, 300);
+      allow read: if isTrustedAdmin();
+      allow update, delete: if false;
     }
 
     // ---------------------------------------------------------------
@@ -292,13 +407,32 @@ service cloud.firestore {
     // ---------------------------------------------------------------
 
     match /analytics_events/{eventId} {
-      allow create: if true;
+      // Visits are recorded without signing in, so only the site's own fields fit, up to a
+      // sensible size, and nobody can record a visit as someone else.
+      allow create: if
+        incoming().keys().hasOnly([
+          'type', 'category', 'title', 'path', 'details', 'sessionId', 'device', 'browser',
+          'createdAt', 'timestamp', 'userEmail', 'userId'
+        ]) &&
+        isText(incoming().type, 60) &&
+        isText(incoming().category, 60) &&
+        isText(incoming().title, 300) &&
+        isText(incoming().path, 2000) &&
+        isText(incoming().sessionId, 200) &&
+        isOptionalText('device', 60) &&
+        isOptionalText('browser', 60) &&
+        isOptionalText('createdAt', 60) &&
+        incoming().timestamp is number &&
+        incoming().get('details', {}).size() <= 30 &&
+        incoming().get('userEmail', null) == null &&
+        (incoming().get('userId', null) == null || isOwner(incoming().userId));
       allow read, delete: if isTrustedAdmin();
     }
 
+    // The old site counter. The site no longer writes to it.
     match /site_stats/{docId} {
-      allow read, create, update: if true;
-      allow delete: if isTrustedAdmin();
+      allow read, delete: if isTrustedAdmin();
+      allow create, update: if false;
     }
 
     // ---------------------------------------------------------------

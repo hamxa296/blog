@@ -416,12 +416,16 @@ To run GIKI Chronicles locally or in production, populate the following environm
   ```bash
   npm test
   ```
+* **Test the Database Rules** (needs Java, and never touches the live database):
+  ```bash
+  npm run test:rules
+  ```
 * **Run TypeScript Type Verification**:
   ```bash
   npx tsc -b
   ```
 
-GitHub runs the lint, test and build steps on every pull request (`.github/workflows/ci.yml`).
+GitHub runs the lint, test, rules and build steps on every pull request (`.github/workflows/ci.yml`).
 
 ---
 
@@ -469,6 +473,7 @@ To update database or storage security rules on Firebase:
 ```bash
 npx firebase-tools deploy --only firestore:rules,storage
 ```
+Vercel doesn't publish the rules, so a change to `firestore.rules` does nothing on the live site until someone runs this or pastes the file into Firebase console > Firestore Database > Rules.
 
 ---
 
