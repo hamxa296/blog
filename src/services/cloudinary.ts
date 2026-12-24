@@ -1,3 +1,4 @@
+import type { Block } from '../types/blockTypes';
 const CLOUD_NAME = 'dfkpmldma';
 const UPLOAD_PRESET = 'giki-chronicles';
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -52,4 +53,26 @@ export async function uploadImageToCloudinary(file: File): Promise<{
       error instanceof Error ? error.message : 'Failed to upload image.';
     return { success: false, error: message };
   }
+}
+
+/**
+ * Uploads images that were added to an article but only exist in this browser so far.
+ * When one fails, the returned blocks keep it in place so the author can try again.
+ */
+export async function uploadBlockImages(
+  blocks: Block[],
+): Promise<{ blocks: Block[]; error?: string }> {
+  let error: string | undefined;
+  const uploaded = await Promise.all(
+    blocks.map(async (block): Promise<Block> => {
+      if (block.type !== 'image' || !block.data._file) return block;
+      const res = await uploadImageToCloudinary(block.data._file);
+      if (res.success && res.imageUrl) {
+        return { ...block, data: { url: res.imageUrl, caption: block.data.caption } };
+      }
+      error = res.error || 'Failed to upload image.';
+      return block;
+    }),
+  );
+  return { blocks: uploaded, error };
 }

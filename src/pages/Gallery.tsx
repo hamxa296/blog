@@ -602,7 +602,7 @@ export const Gallery: React.FC = () => {
           <div className="mb-7">
 
             <div className="flex items-center justify-between mb-5">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 pl-12">
                 <div className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
                   <Camera className="w-3.5 h-3.5 text-white-400" />
                 </div>

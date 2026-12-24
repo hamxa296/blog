@@ -69,10 +69,9 @@ flowchart TD
 | **Language** | [TypeScript](https://www.typescriptlang.org/) | `~6.0.2` | Strict static typing and interface definitions |
 | **Routing** | [React Router DOM](https://reactrouter.com/) | `^7.17.0` | Client-side routing, lazy module loading & navigation guard routes |
 | **Styling & CSS** | [Tailwind CSS](https://tailwindcss.com/) | `^4.3.0` | Utility-first CSS framework via `@tailwindcss/vite` plugin |
-| **Animations** | [Framer Motion](https://motion.dev/) & [AnimeJS](https://animejs.com/) & [GSAP](https://gsap.com/) | `^12.42.2` / `^4.5.0` / `^3.15.0` | Smooth page transitions, micro-interactions & hero animations |
-| **3D Rendering** | [Three.js](https://threejs.org/) & `@paper-design/shaders-react` | `^0.185.1` | WebGL canvas effects and background shader visuals |
+| **Animations** | [Framer Motion](https://motion.dev/) | `^12.43.0` | Smooth page transitions, micro-interactions & hero animations |
+| **Shader Backgrounds** | `@paper-design/shaders-react` | `^0.0.77` | Animated background on the login and sign-up pages |
 | **Icons & UI Primitives** | [Lucide React](https://lucide.dev/) & Radix UI (`@radix-ui/react-avatar`, `react-slot`) | `^1.24.0` / `^1.2.3` | Accessible UI primitives and iconography |
-| **Smooth Scroll** | [Lenis](https://lenis.darkroom.engineering/) | `^1.3.23` | Kinetic smooth scrolling engine |
 | **Notifications** | [Sonner](https://sonner.emilkowal.ski/) | `^2.0.8` | Toast notification system |
 | **Backend & Database** | [Firebase SDK](https://firebase.google.com/) | `^12.14.0` | Authentication, Firestore NoSQL DB, and Cloud Storage |
 | **Media Host** | [Cloudinary REST API](https://cloudinary.com/) | Direct REST | Image upload, CDN delivery, and automatic media optimization |
@@ -411,10 +410,16 @@ To run GIKI Chronicles locally or in production, populate the following environm
   ```bash
   npm run lint
   ```
+* **Run the Unit Tests**:
+  ```bash
+  npm test
+  ```
 * **Run TypeScript Type Verification**:
   ```bash
   npx tsc -b
   ```
+
+GitHub runs the lint, test and build steps on every pull request (`.github/workflows/ci.yml`).
 
 ---
 

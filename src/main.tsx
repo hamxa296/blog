@@ -8,6 +8,20 @@ if (!rootElement) {
   throw new Error('Root element #root not found — ensure index.html contains <div id="root"></div>')
 }
 
+// Every release renames the page files, so a tab that was open during one asks for files that no
+// longer exist. Load the new release once. If that doesn't help, the error page is shown.
+window.addEventListener('vite:preloadError', (event) => {
+  const key = 'reloadedForNewReleaseAt'
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(key) ?? 0) < 30_000) return
+    sessionStorage.setItem(key, String(Date.now()))
+  } catch {
+    return // Without storage there is no way to tell a first try from an endless loop.
+  }
+  event.preventDefault()
+  window.location.reload()
+})
+
 createRoot(rootElement).render(
   <StrictMode>
     <App />

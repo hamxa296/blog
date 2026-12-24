@@ -1,11 +1,21 @@
 import { GlassBlogCard } from './GlassBlogCard';
 import type { Post } from '../../services/firebase';
 import { calculateReadTime } from '../../types/blockTypes';
+import { getOptimizedImageUrl } from '../../utils/imageOptimization';
+import { DEFAULT_HEADER_IMAGE, publishedDate } from '../../utils/posts';
 
 interface BlogSectionProps {
   posts: Post[];
   loading?: boolean;
+  /** Shown instead of the list when loading it failed. */
+  error?: string;
+  emptyMessage?: { title: string; text: string };
 }
+
+const NO_POSTS = {
+  title: 'No posts yet',
+  text: 'Check back soon for new chronicles from the Valley.',
+};
 
 function formatDate(seconds: number | undefined) {
   if (!seconds) return 'Unknown date';
@@ -21,7 +31,7 @@ function estimateReadTime(content: string) {
   return `${minutes} min read`;
 }
 
-export function BlogSection({ posts, loading }: BlogSectionProps) {
+export function BlogSection({ posts, loading, error, emptyMessage = NO_POSTS }: BlogSectionProps) {
   return (
     <div className="mx-auto w-full max-w-6xl grow relative">
       <div className="space-y-1 px-4 py-8">
@@ -58,13 +68,20 @@ export function BlogSection({ posts, loading }: BlogSectionProps) {
             </div>
           ))}
         </div>
+      ) : error ? (
+        <div role="alert" className="text-center py-20 px-4 text-muted-foreground">
+          <p className="text-lg font-semibold text-foreground mb-2">
+            The articles didn't load
+          </p>
+          <p className="text-sm font-light">{error}</p>
+        </div>
       ) : posts.length === 0 ? (
         <div className="text-center py-20 text-muted-foreground">
           <p className="text-lg font-semibold text-foreground mb-2">
-            No posts yet
+            {emptyMessage.title}
           </p>
           <p className="text-sm font-light">
-            Check back soon for new chronicles from the Valley.
+            {emptyMessage.text}
           </p>
         </div>
       ) : (
@@ -75,15 +92,12 @@ export function BlogSection({ posts, loading }: BlogSectionProps) {
               href={`/posts/${post.id}`}
               title={post.title}
               excerpt={post.description || post.title}
-              image={
-                post.photoUrl ||
-                'https://placehold.co/800x450?text=GIKI+Chronicles'
-              }
+              image={getOptimizedImageUrl(post.photoUrl || DEFAULT_HEADER_IMAGE, 800)}
               author={{
                 name: post.authorName || 'Author',
                 avatar: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(post.authorName || 'A')}`,
               }}
-              date={formatDate(post.createdAt?.seconds)}
+              date={formatDate(publishedDate(post)?.seconds)}
               readTime={estimateReadTime(post.content || '')}
               language={post.language === 'ur' ? 'ur' : 'en'}
               tags={

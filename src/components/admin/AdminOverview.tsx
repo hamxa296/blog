@@ -196,7 +196,7 @@ export default function AdminOverview({ isAdmin, role, refreshKey, onOpenTab }: 
       <Section title="What each role can do" note={`You are signed in as ${role ?? 'a guest'}.`}>
         <ul className="list-disc space-y-2 pl-5 text-sm text-[#d9e6f2]">
           <li><strong className="text-white">Admins</strong> have full access to analytics, article review queues, user roles, guide edits, and the audit log.</li>
-          <li><strong className="text-white">Editors</strong> can moderate and edit all posts, approve gallery photos, and moderate comments.</li>
+          <li><strong className="text-white">Editors</strong> review and edit submitted articles in their own workspace, not on this page.</li>
           <li><strong className="text-white">Moderators</strong> can approve gallery photos and delete comments.</li>
           <li><strong className="text-white">Authors</strong> can submit their own posts for approval and edit their own articles.</li>
         </ul>

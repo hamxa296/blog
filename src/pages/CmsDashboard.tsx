@@ -34,7 +34,8 @@ import {
   deserializeContent,
   createBlock,
 } from '../types/blockTypes';
-import { sanitizeBlocks } from '../utils/sanitize';
+import { uploadBlockImages } from '../services/cloudinary';
+import { sanitizeBlocks, sanitizeUrl } from '../utils/sanitize';
 import { toast } from 'sonner';
 
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview'));
@@ -50,6 +51,22 @@ interface CmsComment {
   createdAt: any;
 }
 
+const POST_FILTERS = [
+  'all',
+  'pending',
+  'under_review',
+  'changes_requested',
+  'approved',
+  'rejected',
+  'draft',
+] as const;
+type PostFilter = (typeof POST_FILTERS)[number];
+
+/** Statuses an admin or moderator can decide on. The others are with the author, or already decided. */
+const REVIEWABLE_STATUSES: Post['status'][] = ['pending', 'under_review', 'changes_requested'];
+
+const statusLabel = (status: string) => status.replace(/_/g, ' ');
+
 export const CmsDashboard: React.FC = () => {
   const { user, profile, role, refreshProfile } = useAuth();
   
@@ -62,7 +79,7 @@ export const CmsDashboard: React.FC = () => {
   // States
   const [posts, setPosts] = useState<Post[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
-  const [postFilter, setPostFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'draft'>('all');
+  const [postFilter, setPostFilter] = useState<PostFilter>('all');
   const [searchPostQuery, setSearchPostQuery] = useState('');
 
   const [photos, setPhotos] = useState<GalleryPhoto[]>([]);
@@ -125,6 +142,8 @@ export const CmsDashboard: React.FC = () => {
     const res = await getAllPosts(postFilter);
     if (res.success && res.posts) {
       setPosts(res.posts);
+    } else {
+      toast.error(res.error || "The articles didn't load.");
     }
     setPostsLoading(false);
   };
@@ -298,7 +317,7 @@ export const CmsDashboard: React.FC = () => {
     setEditTitle(post.title);
     setEditDesc(post.description);
     setEditGenre(post.genre);
-    setEditTags(post.tags.join(', '));
+    setEditTags(post.tags?.join(', ') || '');
     setEditPhotoUrl(post.photoUrl);
     const { blocks: loaded, isLegacy } = deserializeContent(post.content || '');
     if (isLegacy && post.content) {
@@ -319,14 +338,23 @@ export const CmsDashboard: React.FC = () => {
       return;
     }
 
-    const content = serializeBlocks(sanitizeBlocks(editBlocks));
+    const uploaded = await uploadBlockImages(editBlocks);
+    if (uploaded.error) {
+      setEditBlocks(uploaded.blocks);
+      toast.error(`Nothing was saved, because an image didn't upload. ${uploaded.error}`);
+      setActionLoading(false);
+      return;
+    }
+
+    const content = serializeBlocks(sanitizeBlocks(uploaded.blocks));
     const res = await updatePost(editingPost.id, {
       title: editTitle,
       content,
       description: editDesc,
       photoUrl: editPhotoUrl,
       genre: editGenre,
-      tags: editTags
+      tags: editTags,
+      language: editingPost.language
     });
 
     if (res.success) {
@@ -482,8 +510,8 @@ export const CmsDashboard: React.FC = () => {
 
   // Filters / Searches client side
   const filteredPosts = posts.filter(post => {
-    const titleMatch = post.title.toLowerCase().includes(searchPostQuery.toLowerCase());
-    const authorMatch = post.authorName.toLowerCase().includes(searchPostQuery.toLowerCase());
+    const titleMatch = (post.title || '').toLowerCase().includes(searchPostQuery.toLowerCase());
+    const authorMatch = (post.authorName || '').toLowerCase().includes(searchPostQuery.toLowerCase());
     return titleMatch || authorMatch;
   });
 
@@ -676,8 +704,8 @@ export const CmsDashboard: React.FC = () => {
                   </div>
                   
                   {/* Status Filter tabs */}
-                  <div className="flex bg-[#0A1931]/80 rounded-xl p-1 border border-white/5 text-xs font-bold">
-                    {(['all', 'pending', 'approved', 'rejected', 'draft'] as const).map(f => (
+                  <div className="flex flex-wrap bg-[#0A1931]/80 rounded-xl p-1 border border-white/5 text-xs font-bold">
+                    {POST_FILTERS.map(f => (
                       <button
                         key={f}
                         onClick={() => setPostFilter(f)}
@@ -685,7 +713,7 @@ export const CmsDashboard: React.FC = () => {
                           postFilter === f ? 'bg-[#4A7FA7] text-white' : 'text-[#B3CFE5]/60 hover:text-white'
                         }`}
                       >
-                        {f}
+                        {statusLabel(f)}
                       </button>
                     ))}
                   </div>
@@ -727,7 +755,7 @@ export const CmsDashboard: React.FC = () => {
                                 post.status === 'draft' ? 'bg-gray-500/10 border-gray-500/30 text-gray-400' :
                                 'bg-blue-500/10 border-blue-500/30 text-blue-400'
                               }`}>
-                                {post.status}
+                                {statusLabel(post.status)}
                               </span>
                               {post.isFeatured && (
                                 <span className="text-[10px] uppercase font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
@@ -752,7 +780,7 @@ export const CmsDashboard: React.FC = () => {
                           </div>
 
                           <div className="flex flex-row md:flex-col justify-end gap-2 shrink-0">
-                            {canModeratePosts && post.status === 'pending' && (
+                            {canModeratePosts && REVIEWABLE_STATUSES.includes(post.status) && (
                               <>
                                 <button
                                   onClick={() => handleApprovePost(post.id!)}
@@ -981,6 +1009,16 @@ export const CmsDashboard: React.FC = () => {
                         <p className="text-sm text-[#B3CFE5]/90 whitespace-pre-wrap bg-black/20 p-3.5 rounded-xl border border-white/5">
                           {msg.message}
                         </p>
+                        {sanitizeUrl(msg.attachmentUrl) && (
+                          <a
+                            href={sanitizeUrl(msg.attachmentUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-block text-xs font-bold text-[#B3CFE5] underline underline-offset-2 hover:text-white"
+                          >
+                            View attached image
+                          </a>
+                        )}
                       </div>
                     ))}
                   </div>

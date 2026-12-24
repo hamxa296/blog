@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getApprovedPosts, type Post } from '../../services/firebase';
+import { getHomePosts, type Post } from '../../services/firebase';
 import { BlogSection } from './BlogSection';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
@@ -12,10 +12,9 @@ export const FeaturedPosts: React.FC = () => {
     const fetchPosts = async () => {
       setLoading(true);
       try {
-        const res = await getApprovedPosts();
+        const res = await getHomePosts(3);
         if (res.success && res.posts) {
-          // Take the first 3 posts for the featured section
-          setPosts(res.posts.slice(0, 3));
+          setPosts(res.posts);
         }
       } catch (err) {
         console.error('Error loading featured posts:', err);
