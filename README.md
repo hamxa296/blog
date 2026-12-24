@@ -92,12 +92,14 @@ blog/
 ├── docs/                       # Project documentation assets
 ├── eslint.config.js            # Flat ESLint configuration rules
 ├── firebase.json               # Firebase Hosting rewrite and headers config
+├── api/                        # Vercel functions: article link previews and article sitemap
 ├── firestore.rules             # Production security rules for Firestore collections
 ├── index.html                  # Main HTML entrypoint with font preloads
 ├── package.json                # Dependencies, scripts, and package metadata
 ├── public/                     # Static public assets (favicons, static images)
 ├── scripts/                    # Maintenance & automation scripts
 │   └── fetch-waitlist.js       # Admin script to export Firestore waitlist data
+├── server/                     # Code used by the functions in api/
 ├── security-utils.js           # Server-side HTML sanitization utilities
 ├── setup-env.bat               # Windows batch script for automated .env configuration
 ├── setup-env.js                # Cross-platform Node.js script for .env configuration
@@ -449,6 +451,8 @@ npm run preview
 #### Option A: Vercel Deployment (Recommended)
 The repository includes a custom [`vercel.json`](file:///c:/Users/Lenovo/Desktop/Zed%20Uni/Sem%204/Projects/v3/blog/vercel.json) configuration:
 * Handles single-page app route rewriting (`/*` -> `/index.html`).
+* Sends link previewers such as WhatsApp to `api/article-preview.ts` for `/posts/:id`, so a shared article shows its own title, summary and picture. Visitors never go through it.
+* Serves `/sitemap-articles.xml` from `api/article-sitemap.ts`, which lists every published article.
 * Sets security headers (X-Frame-Options, X-Content-Type-Options).
 
 ```bash
