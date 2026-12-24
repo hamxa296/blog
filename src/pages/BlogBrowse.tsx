@@ -18,6 +18,17 @@ import badge5 from "../assets/5.webp";
 /** How many articles to show at first, and how many each "Load more" adds. */
 const PAGE_SIZE = 12;
 
+const matchesSearch = (post: Post, searchTerm: string): boolean => {
+  const term = searchTerm.toLowerCase();
+
+  return Boolean(
+    post.title?.toLowerCase().includes(term) ||
+      post.description?.toLowerCase().includes(term) ||
+      post.authorName?.toLowerCase().includes(term) ||
+      post.tags?.some((tag) => tag.toLowerCase().includes(term)),
+  );
+};
+
 export const BlogBrowse: React.FC = () => {
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
@@ -57,10 +68,11 @@ export const BlogBrowse: React.FC = () => {
     const timer = setTimeout(() => {
       trackActivity('blog_search', 'blog', `Searched: "${searchTerm.trim()}"`, '/browse', {
         searchTerm: searchTerm.trim(),
+        results: loading ? undefined : posts.filter((post) => matchesSearch(post, searchTerm)).length,
       });
     }, 1200);
     return () => clearTimeout(timer);
-  }, [searchTerm]);
+  }, [searchTerm, posts, loading]);
 
   const handleGenreChange = (genre: string) => {
     setSelectedGenre(genre);
@@ -80,18 +92,7 @@ export const BlogBrowse: React.FC = () => {
       return false;
     }
 
-    if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-
-      return (
-        post.title?.toLowerCase().includes(term) ||
-        post.description?.toLowerCase().includes(term) ||
-        post.authorName?.toLowerCase().includes(term) ||
-        post.tags?.some((tag) => tag.toLowerCase().includes(term))
-      );
-    }
-
-    return true;
+    return !searchTerm.trim() || matchesSearch(post, searchTerm);
   });
 
   const isFiltering = selectedGenre !== 'all' || searchTerm.trim() !== '';

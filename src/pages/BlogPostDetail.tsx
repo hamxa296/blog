@@ -12,6 +12,7 @@ import {
   submitContactMessage,
 } from '../services/firebase';
 import { trackActivity } from '../services/analyticsService';
+import { useArticleRead } from '../hooks/useArticleRead';
 import { MobileFooter } from '../components/nav/MobileFooter';
 import {
   collection,
@@ -65,6 +66,7 @@ export const BlogPostDetail: React.FC = () => {
     comment: Comment;
   } | null>(null);
   const [reportedIds, setReportedIds] = useState<string[]>([]);
+  const articleEndRef = useArticleRead(post);
 
   useEffect(() => {
     if (!id) return;
@@ -398,6 +400,7 @@ export const BlogPostDetail: React.FC = () => {
               )}
 
               <BlockRenderer content={post.content} />
+              <div ref={articleEndRef} />
             </div>
 
             <section className="border-t border-border/50 pt-8">

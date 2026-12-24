@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { useAuth } from '../context/AuthContext';
 import { 
@@ -25,34 +25,8 @@ import {
   type GalleryPhoto,
   type UserProfile
 } from '../services/firebase';
-import {
-  fetchAnalyticsSummary,
-  logAdminAudit,
-  type AnalyticsSummary,
-  type AnalyticsEvent,
-} from '../services/analyticsService';
-import {
-  TrendingUp,
-  Users as UsersIcon,
-  Package as PackageIcon,
-  Eye,
-  Activity,
-  FileText,
-  Download,
-  Smartphone,
-  Laptop,
-  Search as SearchIcon,
-  ShieldAlert,
-  ListChecks,
-  Compass,
-  MessageSquare,
-  Sparkles,
-  MapPin,
-  Image as ImageIcon,
-  BarChart3,
-  Flame,
-  ArrowRight,
-} from 'lucide-react';
+import { logAdminAudit } from '../services/analyticsService';
+import { Activity, Sparkles } from 'lucide-react';
 import { BlockEditor } from '../components/editor/BlockEditor';
 import {
   type Block,
@@ -63,6 +37,9 @@ import {
 import { uploadBlockImages } from '../services/cloudinary';
 import { sanitizeBlocks, sanitizeUrl } from '../utils/sanitize';
 import { toast } from 'sonner';
+
+const AdminOverview = lazy(() => import('../components/admin/AdminOverview'));
+const AnalyticsDashboard = lazy(() => import('../components/admin/analytics/AnalyticsDashboard'));
 
 interface CmsComment {
   id: string;
@@ -96,23 +73,8 @@ export const CmsDashboard: React.FC = () => {
   // Navigation tabs
   const [activeTab, setActiveTab] = useState<'overview' | 'analytics' | 'posts' | 'gallery' | 'comments' | 'profile' | 'rights' | 'inbox'>('overview');
 
-  // Analytics states
-  const [analyticsData, setAnalyticsData] = useState<AnalyticsSummary | null>(null);
-  const [analyticsLoading, setAnalyticsLoading] = useState(false);
-  const [analyticsTimeRange, setAnalyticsTimeRange] = useState<'today' | '7d' | '30d' | 'all'>('all');
-  const [analyticsSubTab, setAnalyticsSubTab] = useState<'activity' | 'packing' | 'traffic' | 'audit'>('activity');
-  const [activityFilter, setActivityFilter] = useState<'all' | 'traffic' | 'guide' | 'packing' | 'blog' | 'admin' | 'engagement'>('all');
-  const [searchActivityQuery, setSearchActivityQuery] = useState('');
-
-  // Overview metrics
-  const [metrics, setMetrics] = useState({
-    totalPosts: 0,
-    pendingPosts: 0,
-    totalPhotos: 0,
-    pendingPhotos: 0,
-    totalComments: 0,
-    totalUsers: 0
-  });
+  // Tells the overview and analytics panels to reload
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // States
   const [posts, setPosts] = useState<Post[]>([]);
@@ -174,71 +136,6 @@ export const CmsDashboard: React.FC = () => {
     }
   }, [profile]);
 
-  // Load Overview statistics
-  const fetchOverviewMetrics = async () => {
-    try {
-      const postsRes = await getAllPosts();
-      const photosRes = await getGalleryPhotos('all');
-      const commentsRes = await getAllComments();
-      const usersRes = await getAllUsers();
-
-      const postsList = postsRes.success ? postsRes.posts || [] : [];
-      const photosList = photosRes.success ? photosRes.photos || [] : [];
-      const commentsList = commentsRes.success ? commentsRes.comments || [] : [];
-      const usersList = usersRes.success ? usersRes.users || [] : [];
-
-      setMetrics({
-        totalPosts: postsList.length,
-        pendingPosts: postsList.filter(p => p.status === 'pending').length,
-        totalPhotos: photosList.length,
-        pendingPhotos: photosList.filter(p => p.status === 'pending').length,
-        totalComments: commentsList.length,
-        totalUsers: usersList.length
-      });
-    } catch (err) {
-      console.error('Error fetching metrics', err);
-    }
-  };
-
-  const loadAnalytics = async (timeRange = analyticsTimeRange) => {
-    setAnalyticsLoading(true);
-    try {
-      const summary = await fetchAnalyticsSummary(timeRange);
-      setAnalyticsData(summary);
-    } catch (err) {
-      console.error('Error loading analytics:', err);
-      toast.error('Failed to load live analytics data.');
-    } finally {
-      setAnalyticsLoading(false);
-    }
-  };
-
-  const handleExportCsv = () => {
-    if (!analyticsData) return;
-    const rows = [
-      ['Event Type', 'Category', 'Title', 'Path', 'User', 'Device', 'Browser', 'Timestamp'],
-      ...analyticsData.recentActivities.map(e => [
-        `"${e.type}"`,
-        `"${e.category}"`,
-        `"${(e.title || '').replace(/"/g, '""')}"`,
-        `"${e.path}"`,
-        `"${e.userEmail || 'Anonymous'}"`,
-        `"${e.device}"`,
-        `"${e.browser || 'Unknown'}"`,
-        `"${e.createdAt}"`,
-      ]),
-    ];
-    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(r => r.join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `giki_chronicles_analytics_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success('Analytics CSV exported successfully.');
-  };
-
   // Fetch functions
   const loadPosts = async () => {
     setPostsLoading(true);
@@ -289,24 +186,15 @@ export const CmsDashboard: React.FC = () => {
 
   // Trigger loads based on active tab
   useEffect(() => {
-    if (activeTab === 'overview') {
-      fetchOverviewMetrics();
-      loadAnalytics(analyticsTimeRange);
-    }
-    if (activeTab === 'analytics') loadAnalytics(analyticsTimeRange);
     if (activeTab === 'posts') loadPosts();
     if (activeTab === 'gallery') loadPhotos();
     if (activeTab === 'comments') loadComments();
     if (activeTab === 'rights') loadUsers();
     if (activeTab === 'inbox') loadInbox();
-  }, [activeTab, postFilter, photoFilter, analyticsTimeRange]);
+  }, [activeTab, postFilter, photoFilter]);
 
   const handleRefresh = () => {
-    if (activeTab === 'overview') {
-      fetchOverviewMetrics();
-      loadAnalytics(analyticsTimeRange);
-    }
-    if (activeTab === 'analytics') loadAnalytics(analyticsTimeRange);
+    if (activeTab === 'overview' || activeTab === 'analytics') setRefreshKey(key => key + 1);
     if (activeTab === 'posts') loadPosts();
     if (activeTab === 'gallery') loadPhotos();
     if (activeTab === 'comments') loadComments();
@@ -327,18 +215,6 @@ export const CmsDashboard: React.FC = () => {
     return date.toLocaleDateString();
   };
 
-  const formatRelativeTime = (isoString?: string | number) => {
-    if (!isoString) return 'recently';
-    const date = typeof isoString === 'number' ? new Date(isoString) : new Date(isoString);
-    const now = new Date();
-    const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
-    if (diffSec < 60) return 'just now';
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-    if (diffSec < 172800) return 'Yesterday';
-    return date.toLocaleDateString();
-  };
-
   // Actions: Post
   const handleApprovePost = (id: string) => {
     setModalConfig({
@@ -354,7 +230,6 @@ export const CmsDashboard: React.FC = () => {
           showStatus("Post approved!", "success");
           logAdminAudit('Approve Article', 'post', id);
           setPosts(prev => prev.map(p => p.id === id ? { ...p, status: 'approved' } : p));
-          fetchOverviewMetrics();
         } else {
           showStatus("Failed: " + res.error, "error");
         }
@@ -374,7 +249,6 @@ export const CmsDashboard: React.FC = () => {
       setPosts(prev => prev.map(p => p.id === rejectionPostId ? { ...p, status: 'rejected', rejectionReason } : p));
       setRejectionPostId(null);
       setRejectionReason('');
-      fetchOverviewMetrics();
     } else {
       showStatus("Failed: " + res.error, "error");
     }
@@ -408,7 +282,6 @@ export const CmsDashboard: React.FC = () => {
           showStatus("Post deleted.", "success");
           logAdminAudit('Delete Article Permanently', 'post', id);
           setPosts(prev => prev.filter(p => p.id !== id));
-          fetchOverviewMetrics();
         } else {
           showStatus("Failed: " + res.error, "error");
         }
@@ -503,7 +376,6 @@ export const CmsDashboard: React.FC = () => {
       toast.success("Photo approved.");
       logAdminAudit('Approve Gallery Photo', 'gallery', id);
       loadPhotos();
-      fetchOverviewMetrics();
     } else {
       toast.error("Failed: " + (res.error ? res.error : ""));
     }
@@ -521,7 +393,6 @@ export const CmsDashboard: React.FC = () => {
       setRejectionPhotoId(null);
       setRejectionReason('');
       loadPhotos();
-      fetchOverviewMetrics();
     } else {
       toast.error("Failed: " + (res.error ? res.error : ""));
     }
@@ -549,7 +420,6 @@ export const CmsDashboard: React.FC = () => {
       toast.success("Photo deleted.");
       logAdminAudit('Delete Photo Permanently', 'gallery', id);
       loadPhotos();
-      fetchOverviewMetrics();
     } else {
       toast.error("Failed: " + (res.error ? res.error : ""));
     }
@@ -565,7 +435,6 @@ export const CmsDashboard: React.FC = () => {
       toast.success("Comment removed.");
       logAdminAudit('Delete Comment', 'comment', id);
       loadComments();
-      fetchOverviewMetrics();
     } else {
       toast.error("Failed: " + (res.error ? res.error : ""));
     }
@@ -657,46 +526,6 @@ export const CmsDashboard: React.FC = () => {
     return nameMatch || emailMatch;
   });
 
-  const filteredActivities = (analyticsData?.recentActivities || []).filter(item => {
-    if (activityFilter !== 'all') {
-      if (activityFilter === 'traffic' && item.type !== 'page_view') return false;
-      if (activityFilter === 'guide' && item.category !== 'guide') return false;
-      if (activityFilter === 'packing' && item.category !== 'packing') return false;
-      if (activityFilter === 'blog' && item.category !== 'blog') return false;
-      if (activityFilter === 'admin' && item.category !== 'admin') return false;
-      if (activityFilter === 'engagement' && item.category !== 'engagement') return false;
-    }
-    if (searchActivityQuery.trim()) {
-      const q = searchActivityQuery.toLowerCase();
-      const matchTitle = (item.title || '').toLowerCase().includes(q);
-      const matchPath = (item.path || '').toLowerCase().includes(q);
-      const matchUser = (item.userEmail || '').toLowerCase().includes(q);
-      return matchTitle || matchPath || matchUser;
-    }
-    return true;
-  });
-
-  const renderActivityIcon = (event: AnalyticsEvent) => {
-    switch (event.category) {
-      case 'packing':
-        return <PackageIcon className="w-4 h-4 text-pink-400" />;
-      case 'guide':
-        return <Compass className="w-4 h-4 text-emerald-400" />;
-      case 'blog':
-        return <FileText className="w-4 h-4 text-blue-400" />;
-      case 'map':
-        return <MapPin className="w-4 h-4 text-amber-400" />;
-      case 'gallery':
-        return <ImageIcon className="w-4 h-4 text-purple-400" />;
-      case 'admin':
-        return <ShieldAlert className="w-4 h-4 text-red-400" />;
-      case 'engagement':
-        return <MessageSquare className="w-4 h-4 text-cyan-400" />;
-      default:
-        return <Eye className="w-4 h-4 text-[#B3CFE5]" />;
-    }
-  };
-
   return (
     <main className="min-h-screen bg-[#06101E] text-white p-4 sm:p-6 lg:p-10 font-sans pb-24">
       <div className="max-w-7xl mx-auto space-y-8">
@@ -756,17 +585,16 @@ export const CmsDashboard: React.FC = () => {
               📊 Dashboard Overview
             </button>
 
-            <button
-              onClick={() => setActiveTab('analytics')}
-              className={`w-full text-left px-4 py-3 rounded-2xl font-semibold text-sm transition flex items-center justify-between cursor-pointer ${
-                activeTab === 'analytics' ? 'bg-[#4A7FA7]/30 border border-[#B3CFE5]/35 text-white' : 'text-[#B3CFE5]/70 hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                📈 Live Analytics & Activity
-              </div>
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            </button>
+            {isCmsAdmin && (
+              <button
+                onClick={() => setActiveTab('analytics')}
+                className={`w-full text-left px-4 py-3 rounded-2xl font-semibold text-sm transition flex items-center gap-3 cursor-pointer ${
+                  activeTab === 'analytics' ? 'bg-[#4A7FA7]/30 border border-[#B3CFE5]/35 text-white' : 'text-[#B3CFE5]/70 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                📈 Analytics
+              </button>
+            )}
 
             <button
               onClick={() => setActiveTab('posts')}
@@ -858,643 +686,13 @@ export const CmsDashboard: React.FC = () => {
               onCancel={() => setModalConfig(prev => ({ ...prev, isOpen: false }))}
             />
             
-            {/* Overview / Analytics Panel */}
-            {activeTab === 'overview' && (
-              <div className="space-y-8">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <h2 className="text-2xl font-bold font-serif mb-1">System Overview & Activity</h2>
-                    <p className="text-sm text-[#B3CFE5]/60">Numerical overview and live engagement indicators.</p>
-                  </div>
-                  <button
-                    onClick={() => setActiveTab('analytics')}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary/30 border border-primary/40 text-primary-foreground text-xs font-bold hover:bg-primary/50 transition cursor-pointer"
-                  >
-                    Open Deep Analytics Hub <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* KPI Metrics */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Total Visits</span>
-                      <Eye className="w-4 h-4 text-blue-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">{analyticsData?.totalPageviews ?? '...'}</div>
-                    <div className="text-xs text-emerald-400 mt-1 flex items-center gap-1">
-                      <TrendingUp className="w-3 h-3" /> {analyticsData?.todayPageviews ?? 0} today
-                    </div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Active Packing Lists</span>
-                      <PackageIcon className="w-4 h-4 text-pink-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">
-                      {analyticsData?.packingAnalytics.totalActiveLists ?? '...'}
-                    </div>
-                    <div className="text-xs text-[#B3CFE5]/50 mt-1">
-                      {analyticsData?.packingAnalytics.totalItemsChecked ?? 0} items packed
-                    </div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Published Blogs</span>
-                      <FileText className="w-4 h-4 text-amber-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">{metrics.totalPosts}</div>
-                    <div className="text-xs text-[#B3CFE5]/40 mt-1">{metrics.pendingPosts} awaiting review</div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Users & Photos</span>
-                      <UsersIcon className="w-4 h-4 text-emerald-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">{metrics.totalUsers}</div>
-                    <div className="text-xs text-[#B3CFE5]/40 mt-1">{metrics.totalPhotos} gallery photos</div>
-                  </div>
-                </div>
-
-                {/* Quick Packing Lists & Activity Preview */}
-                <div className="grid md:grid-cols-2 gap-6">
-                  {/* Packing list completion overview */}
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <PackageIcon className="w-4 h-4 text-pink-400" />
-                        Freshman Packing Progress
-                      </h3>
-                      <span className="text-xs font-extrabold text-pink-400 px-2 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/20">
-                        {analyticsData?.packingAnalytics.averageCompletionRate ?? 0}% Avg Complete
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#B3CFE5]/70">
-                      Tracking active packing sessions created by students preparing for GIKI arrival.
-                    </p>
-                    <div className="w-full bg-black/30 rounded-full h-3 overflow-hidden border border-white/10">
-                      <div 
-                        className="bg-gradient-to-r from-pink-500 to-purple-500 h-full rounded-full transition-all duration-500"
-                        style={{ width: `${analyticsData?.packingAnalytics.averageCompletionRate ?? 0}%` }}
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3 pt-2 text-xs">
-                      <div className="bg-black/20 p-3 rounded-xl border border-white/5">
-                        <div className="text-[#B3CFE5]/50">Total Students</div>
-                        <div className="text-lg font-bold text-white mt-0.5">
-                          {analyticsData?.packingAnalytics.totalActiveLists ?? 0}
-                        </div>
-                      </div>
-                      <div className="bg-black/20 p-3 rounded-xl border border-white/5">
-                        <div className="text-[#B3CFE5]/50">Total Items Checked</div>
-                        <div className="text-lg font-bold text-white mt-0.5">
-                          {analyticsData?.packingAnalytics.totalItemsChecked ?? 0}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Recent Live Activity Snippet */}
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <Activity className="w-4 h-4 text-emerald-400" />
-                        Live Visitor Activity Feed
-                      </h3>
-                      <button 
-                        onClick={() => setActiveTab('analytics')}
-                        className="text-xs text-[#B3CFE5] hover:text-white flex items-center gap-1 cursor-pointer"
-                      >
-                        View All <ArrowRight className="w-3 h-3" />
-                      </button>
-                    </div>
-                    <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1 text-xs">
-                      {(analyticsData?.recentActivities || []).slice(0, 5).map((act, i) => (
-                        <div key={act.id || i} className="flex items-start justify-between gap-3 p-2.5 rounded-xl bg-black/20 border border-white/5 hover:border-white/10 transition">
-                          <div className="flex items-start gap-2.5">
-                            <span className="p-1.5 rounded-lg bg-white/5 border border-white/10 mt-0.5">
-                              {renderActivityIcon(act)}
-                            </span>
-                            <div>
-                              <div className="font-semibold text-white leading-snug">{act.title}</div>
-                              <div className="text-[11px] text-[#B3CFE5]/50 font-mono mt-0.5">{act.path}</div>
-                            </div>
-                          </div>
-                          <span className="text-[10px] text-[#B3CFE5]/40 whitespace-nowrap">
-                            {formatRelativeTime(act.timestamp || act.createdAt)}
-                          </span>
-                        </div>
-                      ))}
-                      {(analyticsData?.recentActivities || []).length === 0 && (
-                        <div className="text-center py-6 text-[#B3CFE5]/40 text-xs">
-                          No visitor events logged yet.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Permissions Summary Card */}
-                <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                  <h3 className="font-bold text-lg">System Permissions Summary</h3>
-                  <div className="text-sm text-[#B3CFE5]/80 space-y-2">
-                    <p>🎭 Your current role is <strong className="text-white uppercase">{role}</strong>.</p>
-                    <ul className="list-disc pl-5 space-y-1.5 text-xs text-[#B3CFE5]/70">
-                      <li><strong>Admins</strong> have full access to real-time analytics, article review queues, user roles, guide edits, and audit logs.</li>
-                      <li><strong>Editors</strong> can moderate and edit all posts, approve gallery photos, and moderate comments.</li>
-                      <li><strong>Moderators</strong> can approve gallery photos and delete comments.</li>
-                      <li><strong>Authors</strong> can publish their own posts (pending approval) and edit their own articles.</li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* FULL ANALYTICS HUB PANEL */}
-            {activeTab === 'analytics' && (
-              <div className="space-y-8">
-                {/* Header & Controls */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <h2 className="text-2xl font-bold font-serif mb-1 flex items-center gap-2">
-                      <BarChart3 className="w-6 h-6 text-primary" />
-                      Live Visitor Analytics & Activity Stream
-                    </h2>
-                    <p className="text-sm text-[#B3CFE5]/60">
-                      Monitor student traffic, packing checklist progress, content popularity, and system changes in real time.
-                    </p>
-                  </div>
-                  
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Time Range Pills */}
-                    <div className="flex bg-[#0A1931]/80 rounded-xl p-1 border border-white/10 text-xs font-bold">
-                      {(['today', '7d', '30d', 'all'] as const).map(t => (
-                        <button
-                          key={t}
-                          onClick={() => {
-                            setAnalyticsTimeRange(t);
-                            loadAnalytics(t);
-                          }}
-                          className={`px-3 py-1.5 rounded-lg capitalize cursor-pointer transition ${
-                            analyticsTimeRange === t ? 'bg-[#4A7FA7] text-white' : 'text-[#B3CFE5]/60 hover:text-white'
-                          }`}
-                        >
-                          {t === '7d' ? '7 Days' : t === '30d' ? '30 Days' : t === 'all' ? 'All Time' : 'Today'}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      onClick={handleExportCsv}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 text-xs font-semibold text-[#B3CFE5] hover:text-white transition cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" /> CSV
-                    </button>
-                  </div>
-                </div>
-
-                {/* Top KPI Cards */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Total Pageviews</span>
-                      <Eye className="w-4 h-4 text-blue-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">{analyticsData?.totalPageviews ?? '...'}</div>
-                    <div className="text-xs text-[#B3CFE5]/50 mt-1 flex items-center justify-between">
-                      <span>{analyticsData?.uniqueSessions ?? 0} unique sessions</span>
-                    </div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Active Packing Lists</span>
-                      <PackageIcon className="w-4 h-4 text-pink-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-pink-400">
-                      {analyticsData?.packingAnalytics.totalActiveLists ?? '...'}
-                    </div>
-                    <div className="text-xs text-[#B3CFE5]/50 mt-1">
-                      {analyticsData?.packingAnalytics.averageCompletionRate ?? 0}% avg completion
-                    </div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Items Packed</span>
-                      <ListChecks className="w-4 h-4 text-emerald-400" />
-                    </div>
-                    <div className="text-3xl font-bold mt-2 text-white">
-                      {analyticsData?.packingAnalytics.totalItemsChecked ?? '...'}
-                    </div>
-                    <div className="text-xs text-emerald-400/80 mt-1">Across all active freshmen</div>
-                  </div>
-
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 hover:bg-white/10 transition">
-                    <div className="flex items-center justify-between text-[#B3CFE5]/60 text-xs font-bold uppercase tracking-wider">
-                      <span>Device Ratio</span>
-                      <Smartphone className="w-4 h-4 text-purple-400" />
-                    </div>
-                    <div className="text-2xl font-bold mt-2 text-white">
-                      {analyticsData ? Math.round(((analyticsData.mobileCount || 1) / Math.max(1, (analyticsData.mobileCount + analyticsData.desktopCount))) * 100) : 0}% Mobile
-                    </div>
-                    <div className="text-xs text-[#B3CFE5]/50 mt-1">
-                      {analyticsData?.desktopCount ?? 0} desktop sessions
-                    </div>
-                  </div>
-                </div>
-
-                {/* Sub-Tabs Selector */}
-                <div className="flex border-b border-white/10 gap-4 overflow-x-auto pb-2 text-sm font-semibold">
-                  <button
-                    onClick={() => setAnalyticsSubTab('activity')}
-                    className={`pb-2 px-1 border-b-2 transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                      analyticsSubTab === 'activity' ? 'border-[#4A7FA7] text-white' : 'border-transparent text-[#B3CFE5]/60 hover:text-white'
-                    }`}
-                  >
-                    <Activity className="w-4 h-4 text-emerald-400" />
-                    Live Activity Stream ({filteredActivities.length})
-                  </button>
-
-                  <button
-                    onClick={() => setAnalyticsSubTab('packing')}
-                    className={`pb-2 px-1 border-b-2 transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                      analyticsSubTab === 'packing' ? 'border-[#4A7FA7] text-white' : 'border-transparent text-[#B3CFE5]/60 hover:text-white'
-                    }`}
-                  >
-                    <PackageIcon className="w-4 h-4 text-pink-400" />
-                    Packing Lists Deep Dive ({analyticsData?.packingAnalytics.totalActiveLists ?? 0})
-                  </button>
-
-                  <button
-                    onClick={() => setAnalyticsSubTab('traffic')}
-                    className={`pb-2 px-1 border-b-2 transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                      analyticsSubTab === 'traffic' ? 'border-[#4A7FA7] text-white' : 'border-transparent text-[#B3CFE5]/60 hover:text-white'
-                    }`}
-                  >
-                    <TrendingUp className="w-4 h-4 text-blue-400" />
-                    Traffic & Searches
-                  </button>
-
-                  <button
-                    onClick={() => setAnalyticsSubTab('audit')}
-                    className={`pb-2 px-1 border-b-2 transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                      analyticsSubTab === 'audit' ? 'border-[#4A7FA7] text-white' : 'border-transparent text-[#B3CFE5]/60 hover:text-white'
-                    }`}
-                  >
-                    <ShieldAlert className="w-4 h-4 text-amber-400" />
-                    Site Changes & Audit Trail ({analyticsData?.adminAuditLogs.length ?? 0})
-                  </button>
-                </div>
-
-                {/* Sub-Tab 1: Live Activity Stream */}
-                {analyticsSubTab === 'activity' && (
-                  <div className="space-y-4">
-                    {/* Filters & Search */}
-                    <div className="flex flex-col sm:flex-row gap-3 justify-between items-start sm:items-center">
-                      <div className="flex flex-wrap gap-1.5">
-                        {(['all', 'traffic', 'guide', 'packing', 'blog', 'admin', 'engagement'] as const).map(f => (
-                          <button
-                            key={f}
-                            onClick={() => setActivityFilter(f)}
-                            className={`px-3 py-1 rounded-full text-xs font-semibold capitalize transition cursor-pointer border ${
-                              activityFilter === f ? 'bg-[#4A7FA7] border-[#B3CFE5]/50 text-white' : 'bg-black/20 border-white/10 text-[#B3CFE5]/60 hover:text-white'
-                            }`}
-                          >
-                            {f === 'traffic' ? 'Visits' : f}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="relative w-full sm:w-64">
-                        <SearchIcon className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#B3CFE5]/40" />
-                        <input
-                          type="text"
-                          value={searchActivityQuery}
-                          onChange={(e) => setSearchActivityQuery(e.target.value)}
-                          placeholder="Filter activities..."
-                          className="w-full bg-white/5 border border-[#B3CFE5]/30 rounded-xl py-2 pl-9 pr-3 text-xs text-white focus:outline-none focus:border-white transition"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Activity Feed */}
-                    {analyticsLoading ? (
-                      <div className="text-center py-16 text-[#B3CFE5]/60">Refreshing activity stream...</div>
-                    ) : filteredActivities.length === 0 ? (
-                      <div className="text-center py-16 text-[#B3CFE5]/40 bg-black/20 rounded-2xl border border-white/5">
-                        No activity events match your current filter.
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-1">
-                        {filteredActivities.map((act, idx) => (
-                          <div
-                            key={act.id || idx}
-                            className="bg-white/5 border border-white/10 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/10 transition"
-                          >
-                            <div className="flex items-start gap-3">
-                              <div className="p-2 rounded-xl bg-black/30 border border-white/10 mt-0.5">
-                                {renderActivityIcon(act)}
-                              </div>
-                              <div className="space-y-1">
-                                <div className="font-semibold text-sm text-white flex items-center gap-2 flex-wrap">
-                                  <span>{act.title}</span>
-                                  <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-white/10 text-[#B3CFE5]/80 border border-white/10">
-                                    {act.category}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-[#B3CFE5]/60 flex items-center gap-3 flex-wrap">
-                                  <span className="font-mono">{act.path}</span>
-                                  <span>•</span>
-                                  <span className="text-[#B3CFE5]/80">{act.userEmail || 'Anonymous Guest'}</span>
-                                  <span>•</span>
-                                  <span className="flex items-center gap-1">
-                                    {act.device === 'mobile' ? <Smartphone className="w-3 h-3" /> : <Laptop className="w-3 h-3" />}
-                                    {act.device} ({act.browser || 'Browser'})
-                                  </span>
-                                </div>
-                                {act.details && Object.keys(act.details).length > 0 && (
-                                  <div className="flex items-center gap-2 flex-wrap pt-1">
-                                    {Object.entries(act.details).map(([k, v]) => (
-                                      <span key={k} className="text-[10px] bg-black/30 border border-white/10 px-2 py-0.5 rounded text-[#B3CFE5]/80">
-                                        <strong className="text-white">{k}:</strong> {String(v)}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            <div className="text-xs text-[#B3CFE5]/50 whitespace-nowrap sm:text-right">
-                              {formatRelativeTime(act.timestamp || act.createdAt)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Sub-Tab 2: Packing Lists Deep Dive */}
-                {analyticsSubTab === 'packing' && (
-                  <div className="space-y-8">
-                    {/* Top Essentials Bar Chart */}
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="font-bold text-base flex items-center gap-2">
-                          <Flame className="w-4 h-4 text-amber-400" />
-                          Top 10 Most Packed Essentials Across GIKI
-                        </h3>
-                        <span className="text-xs text-[#B3CFE5]/60">Calculated across all saved student lists</span>
-                      </div>
-
-                      <div className="space-y-3">
-                        {(analyticsData?.packingAnalytics.mostPackedItems || []).map((item, idx) => (
-                          <div key={item.label} className="space-y-1">
-                            <div className="flex justify-between text-xs">
-                              <span className="font-semibold text-white">
-                                #{idx + 1} {item.label}
-                              </span>
-                              <span className="text-[#B3CFE5]/70">
-                                {item.count} students ({item.percentage}%)
-                              </span>
-                            </div>
-                            <div className="w-full bg-black/30 rounded-full h-2 overflow-hidden border border-white/10">
-                              <div
-                                className="bg-gradient-to-r from-pink-500 to-purple-500 h-full rounded-full transition-all duration-500"
-                                style={{ width: `${item.percentage}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                        {(analyticsData?.packingAnalytics.mostPackedItems || []).length === 0 && (
-                          <div className="text-center py-6 text-[#B3CFE5]/40 text-xs">
-                            No student packing data recorded yet.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Student Packing Lists Table */}
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <UsersIcon className="w-4 h-4 text-blue-400" />
-                        Individual Student Packing Sessions
-                      </h3>
-                      
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead>
-                            <tr className="border-b border-white/10 text-[#B3CFE5]/60 uppercase tracking-wider">
-                              <th className="py-3 px-4">Student</th>
-                              <th className="py-3 px-4">Items Packed</th>
-                              <th className="py-3 px-4">Progress</th>
-                              <th className="py-3 px-4">Last Active</th>
-                              <th className="py-3 px-4">Sample Checked Items</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/5">
-                            {(analyticsData?.packingAnalytics.userLists || []).map((userList) => (
-                              <tr key={userList.userId} className="hover:bg-white/5 transition">
-                                <td className="py-3 px-4 font-semibold text-white">
-                                  {userList.userEmail || userList.userName || `User ${userList.userId.slice(0, 8)}...`}
-                                </td>
-                                <td className="py-3 px-4 text-white">
-                                  {userList.checkedCount} / {userList.totalItems}
-                                </td>
-                                <td className="py-3 px-4">
-                                  <div className="flex items-center gap-2">
-                                    <div className="w-20 bg-black/40 rounded-full h-1.5 overflow-hidden">
-                                      <div
-                                        className="bg-pink-500 h-full rounded-full"
-                                        style={{ width: `${userList.percentage}%` }}
-                                      />
-                                    </div>
-                                    <span className="font-mono text-[11px] text-pink-400">{userList.percentage}%</span>
-                                  </div>
-                                </td>
-                                <td className="py-3 px-4 text-[#B3CFE5]/60">
-                                  {formatRelativeTime(userList.lastUpdated)}
-                                </td>
-                                <td className="py-3 px-4">
-                                  <div className="flex items-center gap-1 flex-wrap max-w-xs">
-                                    {userList.checkedItemLabels.slice(0, 3).map((itemLabel, i) => (
-                                      <span key={i} className="text-[10px] bg-white/5 border border-white/10 px-1.5 py-0.5 rounded text-[#B3CFE5]/80">
-                                        {itemLabel}
-                                      </span>
-                                    ))}
-                                    {userList.checkedItemLabels.length > 3 && (
-                                      <span className="text-[10px] text-[#B3CFE5]/40">
-                                        +{userList.checkedItemLabels.length - 3} more
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                            {(analyticsData?.packingAnalytics.userLists || []).length === 0 && (
-                              <tr>
-                                <td colSpan={5} className="py-8 text-center text-[#B3CFE5]/40">
-                                  No saved packing sessions found.
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Sub-Tab 3: Traffic & Searches */}
-                {analyticsSubTab === 'traffic' && (
-                  <div className="grid md:grid-cols-2 gap-6">
-                    {/* Top Visited Pages */}
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <TrendingUp className="w-4 h-4 text-blue-400" />
-                        Top Visited Routes
-                      </h3>
-                      <div className="space-y-3">
-                        {(analyticsData?.topPages || []).map((page, _idx) => (
-                          <div key={page.path} className="space-y-1">
-                            <div className="flex justify-between text-xs">
-                              <span className="font-semibold text-white font-mono">{page.path}</span>
-                              <span className="text-[#B3CFE5]/70">{page.count} visits</span>
-                            </div>
-                            <div className="w-full bg-black/30 rounded-full h-1.5 overflow-hidden">
-                              <div
-                                className="bg-blue-500 h-full rounded-full"
-                                style={{
-                                  width: `${Math.min(100, Math.round((page.count / Math.max(1, (analyticsData?.topPages[0]?.count || 1))) * 100))}%`
-                                }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                        {(analyticsData?.topPages || []).length === 0 && (
-                          <div className="text-center py-6 text-[#B3CFE5]/40 text-xs">No pageview data recorded yet.</div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Top Guide Sections */}
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <Compass className="w-4 h-4 text-emerald-400" />
-                        Top Viewed Guide Sections
-                      </h3>
-                      <div className="space-y-3">
-                        {(analyticsData?.topGuideSections || []).map((sec) => (
-                          <div key={sec.section} className="space-y-1">
-                            <div className="flex justify-between text-xs">
-                              <span className="font-semibold text-white">{sec.section}</span>
-                              <span className="text-[#B3CFE5]/70">{sec.count} views</span>
-                            </div>
-                            <div className="w-full bg-black/30 rounded-full h-1.5 overflow-hidden">
-                              <div
-                                className="bg-emerald-500 h-full rounded-full"
-                                style={{
-                                  width: `${Math.min(100, Math.round((sec.count / Math.max(1, (analyticsData?.topGuideSections[0]?.count || 1))) * 100))}%`
-                                }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                        {(analyticsData?.topGuideSections || []).length === 0 && (
-                          <div className="text-center py-6 text-[#B3CFE5]/40 text-xs">No section clicks recorded yet.</div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Top Search Queries */}
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4 md:col-span-2">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <SearchIcon className="w-4 h-4 text-amber-400" />
-                        Student Search Queries in Blog
-                      </h3>
-                      <div className="flex flex-wrap gap-2">
-                        {(analyticsData?.topSearches || []).map((search) => (
-                          <span
-                            key={search.query}
-                            className="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs text-white flex items-center gap-2"
-                          >
-                            <span>&quot;{search.query}&quot;</span>
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-400 font-bold text-[10px]">
-                              {search.count} searches
-                            </span>
-                          </span>
-                        ))}
-                        {(analyticsData?.topSearches || []).length === 0 && (
-                          <div className="text-center py-4 text-[#B3CFE5]/40 text-xs w-full">
-                            No search terms logged yet.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Sub-Tab 4: Admin Audit Trail */}
-                {analyticsSubTab === 'audit' && (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-base flex items-center gap-2">
-                        <ShieldAlert className="w-4 h-4 text-red-400" />
-                        Audit Log: Every Content & Permission Change
-                      </h3>
-                      <span className="text-xs text-[#B3CFE5]/60">Permanent record of moderation actions</span>
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead>
-                          <tr className="border-b border-white/10 text-[#B3CFE5]/60 uppercase tracking-wider">
-                            <th className="py-3 px-4">Action</th>
-                            <th className="py-3 px-4">Performed By</th>
-                            <th className="py-3 px-4">Target</th>
-                            <th className="py-3 px-4">Details</th>
-                            <th className="py-3 px-4">Date & Time</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5">
-                          {(analyticsData?.adminAuditLogs || []).map((entry) => (
-                            <tr key={entry.id} className="hover:bg-white/5 transition">
-                              <td className="py-3 px-4 font-bold text-white">
-                                <span className="px-2 py-0.5 rounded bg-white/10 border border-white/10">
-                                  {entry.action}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4 text-[#B3CFE5]">
-                                {entry.performedBy} <span className="text-[#B3CFE5]/40">({entry.performerEmail})</span>
-                              </td>
-                              <td className="py-3 px-4 font-mono text-[#B3CFE5]/70">
-                                {entry.targetType ? `${entry.targetType}: ` : ''}{entry.targetId || '—'}
-                              </td>
-                              <td className="py-3 px-4 text-[#B3CFE5]/70 max-w-xs truncate">
-                                {entry.details ? JSON.stringify(entry.details) : '—'}
-                              </td>
-                              <td className="py-3 px-4 text-[#B3CFE5]/50 whitespace-nowrap">
-                                {formatRelativeTime(entry.timestamp || entry.createdAt)}
-                              </td>
-                            </tr>
-                          ))}
-                          {(analyticsData?.adminAuditLogs || []).length === 0 && (
-                            <tr>
-                              <td colSpan={5} className="py-8 text-center text-[#B3CFE5]/40">
-                                No admin audit entries recorded yet.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+            {/* Overview and Analytics Panels */}
+            <Suspense fallback={<p className="py-4 text-sm text-[#B3CFE5]/75">Loading…</p>}>
+              {activeTab === 'overview' && (
+                <AdminOverview isAdmin={isCmsAdmin} role={role} refreshKey={refreshKey} onOpenTab={setActiveTab} />
+              )}
+              {activeTab === 'analytics' && isCmsAdmin && <AnalyticsDashboard refreshKey={refreshKey} />}
+            </Suspense>
 
             {/* Articles Manager Panel */}
             {activeTab === 'posts' && (
