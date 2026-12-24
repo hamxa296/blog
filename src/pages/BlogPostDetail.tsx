@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { db, getPostById, type Post, checkIsBookmarked, toggleBookmark } from '../services/firebase';
 import { trackActivity } from '../services/analyticsService';
+import { useArticleRead } from '../hooks/useArticleRead';
 import { MobileFooter } from '../components/nav/MobileFooter';
 import {
   collection,
@@ -44,6 +45,7 @@ export const BlogPostDetail: React.FC = () => {
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentInput, setCommentInput] = useState('');
   const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const articleEndRef = useArticleRead(post);
 
   useEffect(() => {
     if (!id) return;
@@ -337,6 +339,7 @@ export const BlogPostDetail: React.FC = () => {
               )}
 
               <BlockRenderer content={post.content} />
+              <div ref={articleEndRef} />
             </div>
 
             <section className="border-t border-border/50 pt-8">

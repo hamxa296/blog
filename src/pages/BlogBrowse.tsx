@@ -14,6 +14,17 @@ import badge3 from "../assets/3.webp";
 import badge4 from "../assets/4.webp";
 import badge5 from "../assets/5.webp";
 
+const matchesSearch = (post: Post, searchTerm: string) => {
+  const term = searchTerm.toLowerCase();
+
+  return (
+    post.title.toLowerCase().includes(term) ||
+    post.description.toLowerCase().includes(term) ||
+    post.authorName.toLowerCase().includes(term) ||
+    post.tags.some((tag) => tag.toLowerCase().includes(term))
+  );
+};
+
 export const BlogBrowse: React.FC = () => {
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,10 +60,11 @@ export const BlogBrowse: React.FC = () => {
     const timer = setTimeout(() => {
       trackActivity('blog_search', 'blog', `Searched: "${searchTerm.trim()}"`, '/browse', {
         searchTerm: searchTerm.trim(),
+        results: loading ? undefined : posts.filter((post) => matchesSearch(post, searchTerm)).length,
       });
     }, 1200);
     return () => clearTimeout(timer);
-  }, [searchTerm]);
+  }, [searchTerm, posts, loading]);
 
   const handleGenreChange = (genre: string) => {
     setSelectedGenre(genre);
@@ -71,18 +83,7 @@ export const BlogBrowse: React.FC = () => {
       return false;
     }
 
-    if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-
-      return (
-        post.title.toLowerCase().includes(term) ||
-        post.description.toLowerCase().includes(term) ||
-        post.authorName.toLowerCase().includes(term) ||
-        post.tags.some((tag) => tag.toLowerCase().includes(term))
-      );
-    }
-
-    return true;
+    return !searchTerm.trim() || matchesSearch(post, searchTerm);
   });
   return (
     <main className="relative z-10 min-h-screen">

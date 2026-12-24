@@ -6,6 +6,7 @@ import StackingCards, { StackingCardItem } from "@/components/ui/StackingCards";
 import { MobileFooter } from "@/components/nav/MobileFooter";
 import { Footer } from "@/components/nav/Footer";
 import { useIsMobile } from "@/hooks/useMediaQuery";
+import { trackActivity } from "@/services/analyticsService";
 import galleryBg from "@/assets/homepc.webp";
 
 import img11 from "@/assets/14.webp";
@@ -58,6 +59,9 @@ export const Archives: React.FC = () => {
   const [selectedPdf, setSelectedPdf] = useState<{ url: string; title: string } | null>(null);
 
   const handleOpenEntry = (entry: ArchiveEntry) => {
+    void trackActivity("document_open", "engagement", `Opened: ${entry.title}`, "/archives", {
+      document: entry.title,
+    });
     if (entry.isPdf || entry.href.toLowerCase().endsWith(".pdf")) {
       setSelectedPdf({ url: entry.href, title: entry.title });
     } else {
