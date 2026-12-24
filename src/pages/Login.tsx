@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { loginUser, signInWithGoogle } from '../services/firebase';
+import { loginUser, requestPasswordReset, signInWithGoogle } from '../services/firebase';
 import AuthSection from '../components/auth/AuthSection';
+import { safeNextPath } from '../utils/navigation';
 
 export const Login: React.FC = () => {
   const [error, setError] = useState('');
@@ -13,9 +14,7 @@ export const Login: React.FC = () => {
   const [searchParams] = useSearchParams();
 
   const handleRedirect = () => {
-    const next = searchParams.get('next');
-    const redirectTo = next ? decodeURIComponent(next) : '/';
-    navigate(redirectTo);
+    navigate(safeNextPath(searchParams.get('next')));
   };
 
   const handleSubmit = async (data: {
@@ -65,6 +64,7 @@ export const Login: React.FC = () => {
       loading={loading}
       googleLoading={googleLoading}
       error={error}
+      onForgotPassword={requestPasswordReset}
     />
   );
 };

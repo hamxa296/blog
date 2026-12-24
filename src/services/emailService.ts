@@ -34,6 +34,16 @@ const SITE_ORIGIN =
     ? window.location.origin
     : 'https://gikichronicles.web.app';
 
+/** Makes text people typed safe to place inside the email's HTML. */
+export function escapeHtml(text: string | undefined | null): string {
+  return (text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let _initialised = false;
 function ensureInit() {
   if (_initialised || !PUBLIC_KEY) return;
@@ -218,10 +228,10 @@ export async function queuePublicationEmail(params: {
 
   const body =
     heading('Your article is live.') +
-    para('Hi <strong style="color:#fafafa;font-weight:600;">' + authorName + '</strong>,') +
+    para('Hi <strong style="color:#fafafa;font-weight:600;">' + escapeHtml(authorName) + '</strong>,') +
     para('Congratulations &mdash; your submission passed editorial review and is now published on GIKI Chronicles.') +
     callout('Published Article',
-      '<p style="margin:0;font-size:15px;font-weight:700;color:#fafafa;">&ldquo;' + postTitle + '&rdquo;</p>',
+      '<p style="margin:0;font-size:15px;font-weight:700;color:#fafafa;">&ldquo;' + escapeHtml(postTitle) + '&rdquo;</p>',
       '#fd4378') +
     para('Share it with your fellow GIKIans. Thank you for contributing to the community.') +
     cta(articleUrl, 'Read Your Article', '#fd4378');
@@ -251,13 +261,13 @@ export async function queueChangesRequestedEmail(params: {
 
   const body =
     heading('Your editor left feedback.') +
-    para('Hi <strong style="color:#fafafa;font-weight:600;">' + authorName + '</strong>,') +
-    para('<strong style="color:#fafafa;font-weight:600;">' + editorName + '</strong> has reviewed your article and is requesting changes before it can go live.') +
+    para('Hi <strong style="color:#fafafa;font-weight:600;">' + escapeHtml(authorName) + '</strong>,') +
+    para('<strong style="color:#fafafa;font-weight:600;">' + escapeHtml(editorName) + '</strong> has reviewed your article and is requesting changes before it can go live.') +
     callout('Article',
-      '<p style="margin:0;font-size:14px;font-weight:700;color:#fafafa;">&ldquo;' + postTitle + '&rdquo;</p>',
+      '<p style="margin:0;font-size:14px;font-weight:700;color:#fafafa;">&ldquo;' + escapeHtml(postTitle) + '&rdquo;</p>',
       '#fd4378') +
     callout("Editor's Notes",
-      '<p style="margin:0;font-size:13px;line-height:1.8;color:#d4d4d8;white-space:pre-wrap;">' + feedbackText + '</p>',
+      '<p style="margin:0;font-size:13px;line-height:1.8;color:#d4d4d8;white-space:pre-wrap;">' + escapeHtml(feedbackText) + '</p>',
       '#f59e0b') +
     para('Address the feedback, then resubmit your article from the editor.') +
     cta(editorUrl, 'Open Your Draft', '#fd4378');
@@ -286,10 +296,10 @@ export async function queueResubmissionEmail(params: {
 
   const body =
     heading('New article in your queue.') +
-    para('Hi <strong style="color:#fafafa;font-weight:600;">' + editorName + '</strong>,') +
-    para('<strong style="color:#fafafa;font-weight:600;">' + authorName + '</strong> has submitted an article for your review.') +
+    para('Hi <strong style="color:#fafafa;font-weight:600;">' + escapeHtml(editorName) + '</strong>,') +
+    para('<strong style="color:#fafafa;font-weight:600;">' + escapeHtml(authorName) + '</strong> has submitted an article for your review.') +
     callout('Submitted Article',
-      '<p style="margin:0;font-size:15px;font-weight:700;color:#fafafa;">&ldquo;' + postTitle + '&rdquo;</p>',
+      '<p style="margin:0;font-size:15px;font-weight:700;color:#fafafa;">&ldquo;' + escapeHtml(postTitle) + '&rdquo;</p>',
       '#fd4378') +
     para('Open your workspace to begin the review.') +
     cta(reviewUrl, 'Open Review', '#fd4378');
@@ -317,10 +327,10 @@ export async function queueRejectionEmail(params: {
 
   const body =
     heading('Submission not accepted.') +
-    para('Hi <strong style="color:#fafafa;font-weight:600;">' + authorName + '</strong>,') +
-    para('Thank you for submitting to GIKI Chronicles. After careful review, the editorial board has decided not to publish <strong style="color:#fafafa;font-weight:600;">&ldquo;' + postTitle + '&rdquo;</strong> at this time.') +
+    para('Hi <strong style="color:#fafafa;font-weight:600;">' + escapeHtml(authorName) + '</strong>,') +
+    para('Thank you for submitting to GIKI Chronicles. After careful review, the editorial board has decided not to publish <strong style="color:#fafafa;font-weight:600;">&ldquo;' + escapeHtml(postTitle) + '&rdquo;</strong> at this time.') +
     callout('Reason',
-      '<p style="margin:0;font-size:13px;line-height:1.8;color:#d4d4d8;white-space:pre-wrap;">' + rejectionReason + '</p>',
+      '<p style="margin:0;font-size:13px;line-height:1.8;color:#d4d4d8;white-space:pre-wrap;">' + escapeHtml(rejectionReason) + '</p>',
       '#ef4444') +
     para('We encourage you to keep writing &mdash; every great author refines their craft over time. We hope to see your future work on GIKI Chronicles.') +
     cta(browseUrl, 'Browse Other Articles', '#27272a', '#a1a1aa');

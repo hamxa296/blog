@@ -15,6 +15,7 @@ import {
   getPublishedByEditor,
   reassignPost,
   listActiveEditors,
+  syncEditorLoads,
   type EditorProfile,
 } from '../services/editorialService';
 
@@ -103,7 +104,7 @@ function PostCard({
 }
 
 export const EditorWorkspace: React.FC = () => {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const isMobile = useIsMobile();
   const [tab, setTab] = useState<WorkspaceTab>('queue');
   const [loading, setLoading] = useState(true);
@@ -132,14 +133,17 @@ export const EditorWorkspace: React.FC = () => {
 
       if (archive.success && archive.posts) setArchivePosts(archive.posts);
 
-      if (editors.success && editors.editors) setTeamEditors(editors.editors);
+      if (editors.success && editors.editors) {
+        setTeamEditors(editors.editors);
+        syncEditorLoads(editors.editors, user.uid, isAdmin);
+      }
     } catch (err) {
       console.error(err);
       toast.error('Failed to load editorial workspace.');
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, isAdmin]);
 
   useEffect(() => {
     void load();

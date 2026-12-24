@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useBlocker, useSearchParams, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { MobileFooter } from '../components/nav/MobileFooter';
 import { useIsMobile } from '../hooks/useMediaQuery';
@@ -9,6 +10,7 @@ import {
   updateGuideSection,
 } from '../services/guideService';
 import { trackActivity, logAdminAudit } from '../services/analyticsService';
+import { friendlyError } from '../utils/errors';
 import type {
   GuideEditForm,
   GuideSection,
@@ -253,17 +255,27 @@ export const FreshmanGuide: React.FC = () => {
           'Invalid JSON format for this section:',
           e
         );
+        toast.error(
+          "Not saved. This section's content has to be valid JSON. Check for a missing comma, quote or bracket."
+        );
         return;
       }
     }
 
-    await updateGuideSection(editingSection, {
-      tag: editForm.tag,
-      shortDescription: editForm.shortDescription,
-      fullContent: updatedContent,
-      faqs: editForm.faqs,
-      warnings: editForm.warnings,
-    });
+    try {
+      await updateGuideSection(editingSection, {
+        tag: editForm.tag,
+        shortDescription: editForm.shortDescription,
+        fullContent: updatedContent,
+        faqs: editForm.faqs,
+        warnings: editForm.warnings,
+      });
+    } catch (e) {
+      console.error('Failed to save guide section:', e);
+      toast.error(friendlyError(e, "Your changes weren't saved. Please try again."));
+      return;
+    }
+    toast.success('Section saved.');
 
     logAdminAudit('Update Guide Section', 'guide', editingSection, {
       sectionTag: editForm.tag,

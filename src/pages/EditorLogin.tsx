@@ -3,7 +3,13 @@ import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import galleryBg from '../assets/homepc.webp';
 import { useAuth } from '../context/AuthContext';
-import { getUserProfile, loginUser, signInWithGoogle, logoutUser } from '../services/firebase';
+import {
+  getUserProfile,
+  loginUser,
+  requestPasswordReset,
+  signInWithGoogle,
+  logoutUser,
+} from '../services/firebase';
 import { Button } from '../components/ui/button';
 
 const STAFF_ROLES = new Set(['editor', 'moderator', 'admin']);
@@ -80,6 +86,19 @@ export const EditorLogin: React.FC = () => {
     }
   };
 
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      toast.error('Type your email first, then press "Forgot password?" again.');
+      return;
+    }
+    const res = await requestPasswordReset(email);
+    if (res.success) {
+      toast.success('If that email has an account, a link to set a new password is on its way.');
+    } else {
+      toast.error(res.error);
+    }
+  };
+
   const handleLeave = async () => {
     await logoutUser();
     navigate('/');
@@ -125,9 +144,11 @@ export const EditorLogin: React.FC = () => {
             className="rounded-2xl border border-border/50 bg-card/40 backdrop-blur-md p-6 space-y-4 shadow-[0_20px_60px_rgba(0,0,0,0.35)]"
           >
             <div className="space-y-2">
-              <label className="text-[10px] uppercase tracking-widest text-muted-foreground">Email</label>
+              <label htmlFor="editor-email" className="text-[10px] uppercase tracking-widest text-muted-foreground">Email</label>
               <input
+                id="editor-email"
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -136,9 +157,20 @@ export const EditorLogin: React.FC = () => {
               />
             </div>
             <div className="space-y-2">
-              <label className="text-[10px] uppercase tracking-widest text-muted-foreground">Password</label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="editor-password" className="text-[10px] uppercase tracking-widest text-muted-foreground">Password</label>
+                <button
+                  type="button"
+                  onClick={() => void handleForgotPassword()}
+                  className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <input
+                id="editor-password"
                 type="password"
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}

@@ -5,10 +5,12 @@ import {
   signInWithPopup, 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
-  signOut
+  signOut,
+  sendPasswordResetEmail,
+  sendEmailVerification,
 } from 'firebase/auth';
 import { 
-  getFirestore, 
+  initializeFirestore, 
   doc, 
   getDoc, 
   setDoc, 
@@ -26,6 +28,8 @@ import {
   Timestamp
 } from 'firebase/firestore';
 import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { friendlyError, isPermissionError } from '../utils/errors';
+import { sortByPublished } from '../utils/posts';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -39,7 +43,8 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+// Optional fields are often left undefined, which Firestore otherwise rejects outright.
+export const db = initializeFirestore(app, { ignoreUndefinedProperties: true });
 export const storage = getStorage(app);
 
 // Admin Configuration
@@ -210,6 +215,11 @@ export async function signUpUser(email: string, password: string) {
       createdAt: serverTimestamp()
     });
 
+    // The account works either way, and the profile page offers to send it again.
+    void sendEmailVerification(user).catch((err) => {
+      console.warn('Could not send the verification email:', err);
+    });
+
     return { success: true, user };
   } catch (error: any) {
     console.error("Sign-up Error:", error);
@@ -222,6 +232,15 @@ export async function signUpUser(email: string, password: string) {
       userFriendlyError = "Password is too weak (minimum 6 characters required).";
     }
     return { success: false, error: userFriendlyError };
+  }
+}
+
+/** Copies account details to the user's record. The person is signed in even if this fails. */
+async function syncUserRecord(uid: string, details: Partial<UserProfile>) {
+  try {
+    await updateDoc(doc(db, 'users', uid), { ...details, lastUpdated: serverTimestamp() });
+  } catch (err) {
+    console.warn('Could not update the user record:', err);
   }
 }
 
@@ -242,11 +261,10 @@ export async function loginUser(email: string, password: string) {
       }
 
       // Sync data, preserve admin
-      await updateDoc(userDocRef, {
+      await syncUserRecord(user.uid, {
         email: user.email || email,
         displayName: userData.displayName || user.displayName || email.split('@')[0],
         photoURL: userData.photoURL || user.photoURL || '',
-        lastUpdated: serverTimestamp()
       });
     } else {
       // Create user document if it does not exist
@@ -295,11 +313,10 @@ export async function signInWithGoogle() {
         return { success: false, error: "Your account has been blocked. Please contact support." };
       }
 
-      await updateDoc(userDocRef, {
+      await syncUserRecord(user.uid, {
         email: user.email || userData.email,
         displayName: userData.displayName || user.displayName || 'User',
         photoURL: userData.photoURL || user.photoURL || '',
-        lastUpdated: serverTimestamp()
       });
     } else {
       const userData: UserProfile = {
@@ -329,12 +346,46 @@ export async function signInWithGoogle() {
   }
 }
 
+export async function requestPasswordReset(email: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    await sendPasswordResetEmail(auth, email.trim());
+    return { success: true };
+  } catch (error: any) {
+    // Don't reveal whether an address has an account.
+    if (error.code === 'auth/user-not-found') return { success: true };
+    console.error("Password reset error:", error);
+    if (error.code === 'auth/invalid-email' || error.code === 'auth/missing-email') {
+      return { success: false, error: "Please enter a valid email address." };
+    }
+    if (error.code === 'auth/too-many-requests') {
+      return { success: false, error: "Too many attempts. Please try again later." };
+    }
+    return { success: false, error: friendlyError(error, "Couldn't send the reset email. Please try again.") };
+  }
+}
+
+export async function resendVerificationEmail(): Promise<{ success: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: "Please sign in first." };
+
+  try {
+    await sendEmailVerification(user);
+    return { success: true };
+  } catch (error: any) {
+    console.error("Verification email error:", error);
+    if (error.code === 'auth/too-many-requests') {
+      return { success: false, error: "An email was sent recently. Please wait a few minutes before trying again." };
+    }
+    return { success: false, error: friendlyError(error, "Couldn't send the email. Please try again.") };
+  }
+}
+
 export async function logoutUser() {
   try {
     await signOut(auth);
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -350,7 +401,7 @@ export async function getUserProfile(userId: string) {
     }
     return { success: false, error: "Profile not found." };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -362,7 +413,7 @@ export async function updateUserProfile(userId: string, profileData: Partial<Use
     });
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -373,7 +424,7 @@ export async function uploadProfilePicture(userId: string, file: File) {
     const downloadURL = await getDownloadURL(fileRef);
     return { success: true, url: downloadURL };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -419,7 +470,7 @@ export async function createPost(postData: {
     const docRef = await addDoc(collection(db, 'posts'), newPost);
     return { success: true, postId: docRef.id };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -432,10 +483,44 @@ export async function getApprovedPosts() {
     );
     const snapshot = await getDocs(q);
     const posts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
-    return { success: true, posts };
+    return { success: true, posts: sortByPublished(posts) };
   } catch (error: any) {
     console.error("Error fetching approved posts:", error);
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
+  }
+}
+
+/** The articles for the home page: featured ones first, then the most recently published. */
+export async function getHomePosts(count: number) {
+  try {
+    const [recentSnap, featuredSnap] = await Promise.all([
+      getDocs(query(
+        collection(db, 'posts'),
+        where('status', '==', 'approved'),
+        orderBy('createdAt', 'desc'),
+        // Read a few extra, because an article can be published long after it was started.
+        limit(count * 4)
+      )),
+      getDocs(query(
+        collection(db, 'posts'),
+        where('isFeatured', '==', true),
+        where('status', '==', 'approved'),
+        limit(count * 4)
+      )).catch((err) => {
+        console.warn('Could not load featured posts:', err);
+        return null;
+      }),
+    ]);
+    const toPosts = (snap: typeof recentSnap) =>
+      sortByPublished(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+
+    const featured = featuredSnap ? toPosts(featuredSnap) : [];
+    const featuredIds = new Set(featured.map((post) => post.id));
+    const recent = toPosts(recentSnap).filter((post) => !featuredIds.has(post.id));
+    return { success: true, posts: [...featured, ...recent].slice(0, count) };
+  } catch (error: any) {
+    console.error("Error fetching home page posts:", error);
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -447,7 +532,11 @@ export async function getPostById(postId: string) {
     }
     return { success: false, error: "Post not found." };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    // The rules also refuse reads of articles that don't exist or aren't published.
+    if (isPermissionError(error)) {
+      return { success: false, error: "This article doesn't exist or isn't published yet." };
+    }
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -466,7 +555,7 @@ export async function getFeaturedPost() {
     const doc = snapshot.docs[0];
     return { success: true, post: { id: doc.id, ...doc.data() } as Post };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -481,7 +570,7 @@ export async function getPostsByAuthor(authorId: string) {
     const posts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
     return { success: true, posts };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -501,7 +590,7 @@ export async function getPostForEditing(postId: string) {
 
     return { success: true, post: { id: docSnap.id, ...post } };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -535,7 +624,7 @@ export async function updatePost(postId: string, postData: {
 
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -594,7 +683,7 @@ export async function savePostAsDraft(postData: {
       return { success: true, postId: docRef.id };
     }
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -613,7 +702,7 @@ export async function getPendingPosts() {
     const posts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
     return { success: true, posts };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -639,7 +728,7 @@ export async function toggleFeaturedStatus(postId: string, isFeatured: boolean) 
     });
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -662,7 +751,7 @@ export async function getAllPosts(status: string = "all") {
     const posts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
     return { success: true, posts };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -678,15 +767,16 @@ export async function deletePostPermanently(postId: string) {
         data.assignedEditorId &&
         ACTIVE_STATUSES.includes(data.status as string)
       ) {
-        void updateDoc(doc(db, 'users', data.assignedEditorId as string), {
+        // Best effort: the rules may only let editors change their own counter.
+        updateDoc(doc(db, 'users', data.assignedEditorId as string), {
           editorialLoad: increment(-1),
-        });
+        }).catch((err) => console.warn('Could not update editor load:', err));
       }
     }
     await deleteDoc(doc(db, 'posts', postId));
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -710,7 +800,7 @@ export async function getGalleryPhotos(status = "approved") {
     const photos = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as GalleryPhoto));
     return { success: true, photos };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -736,7 +826,7 @@ export async function uploadGalleryPhoto(photoData: {
     const docRef = await addDoc(collection(db, 'galleryPhotos'), docData);
     return { success: true, id: docRef.id };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -753,7 +843,7 @@ export async function updateGalleryPhotoStatus(photoId: string, status: 'approve
     });
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -762,7 +852,7 @@ export async function deleteGalleryPhoto(photoId: string) {
     await deleteDoc(doc(db, 'galleryPhotos', photoId));
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -783,7 +873,7 @@ export async function getHighlightedPhotos() {
     });
     return { success: true, photos };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -799,7 +889,7 @@ export async function togglePhotoHighlight(photoId: string, isHighlighted: boole
     });
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -814,7 +904,7 @@ export async function getEvents() {
     const events = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as CalendarEvent));
     return { success: true, events };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -838,7 +928,7 @@ export async function createEvent(eventData: {
     const docRef = await addDoc(collection(db, 'events'), docData);
     return { success: true, id: docRef.id };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -852,7 +942,7 @@ export async function getAllUsers() {
     const users = snapshot.docs.map(doc => doc.data() as UserProfile);
     return { success: true, users };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -864,7 +954,7 @@ export async function toggleBlockUser(userId: string, isBlocked: boolean) {
     });
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -882,15 +972,15 @@ export async function getAllComments() {
         id: doc.id,
         postId: data.postId,
         authorId: data.authorId,
-        authorName: data.authorName,
+        authorName: String(data.authorName || 'Member'),
         authorPhotoURL: data.authorPhotoURL,
-        content: data.content || data.text || '',
+        content: String(data.content || data.text || ''),
         createdAt: data.createdAt
       };
     });
     return { success: true, comments };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -899,7 +989,7 @@ export async function deleteComment(commentId: string) {
     await deleteDoc(doc(db, 'comments', commentId));
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -914,7 +1004,7 @@ export async function updateUserRole(uid: string, newRole: 'admin' | 'editor' | 
     await updateDoc(doc(db, 'users', uid), updateData);
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }
 
@@ -938,7 +1028,7 @@ export const submitContactMessage = async (data: Omit<ContactMessage, 'id' | 'cr
     return { success: true };
   } catch (error: any) {
     console.error("Error submitting contact message:", error);
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 };
 
@@ -954,7 +1044,7 @@ export const getContactMessages = async () => {
     return { success: true, messages };
   } catch (error: any) {
     console.error("Error fetching contact messages:", error);
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 };
 
@@ -964,7 +1054,7 @@ export const deleteContactMessage = async (id: string) => {
     return { success: true };
   } catch (error: any) {
     console.error("Error deleting contact message:", error);
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 };
 
@@ -996,6 +1086,6 @@ export async function toggleBookmark(userId: string, postId: string) {
     }
   } catch (error: any) {
     console.error("Error toggling bookmark:", error);
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyError(error) };
   }
 }

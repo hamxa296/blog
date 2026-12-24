@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, ExternalLink, FileText } from "lucide-react";
 
 export interface PDFModalProps {
@@ -42,7 +43,8 @@ export const PDFModal: React.FC<PDFModalProps> = ({
 
   const viewerSrc = `/pdfjs/web/viewer.html?file=${encodeURIComponent(fileUrl)}`;
 
-  return (
+  // Rendered outside the page, so the menu and back button stay behind it.
+  return createPortal(
     <div
       className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-fade-in transition-opacity duration-200"
       onClick={onClose}
@@ -99,7 +101,8 @@ export const PDFModal: React.FC<PDFModalProps> = ({
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

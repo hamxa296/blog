@@ -20,7 +20,7 @@ export default function GlobalBackButton() {
   return (
     <button
       onClick={handleBack}
-      className="fixed left-4 top-4 sm:left-6 sm:top-6 z-50 flex size-10 items-center justify-center rounded-full bg-black/5 text-black backdrop-blur-md transition-transform hover:scale-110 hover:bg-black/10 dark:bg-white/10 dark:text-white dark:hover:bg-white/20 shadow-sm border border-black/10 dark:border-white/10"
+      className="fixed left-4 top-4 sm:left-6 sm:top-6 z-50 flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-110 hover:bg-black/70 shadow-sm border border-white/20"
       aria-label="Go back"
     >
       <svg
