@@ -29,7 +29,7 @@ interface ProfileCardProps {
   backgroundUrl?: string;
   likes?: number;
   posts?: number;
-  views?: number;
+  comments?: number;
   instagramUrl?: string;
   twitterUrl?: string;
   threadsUrl?: string;
@@ -43,9 +43,9 @@ export function ProfileCard({
   title = "Product Designer who focuses on simplicity & usability.",
   avatarUrl = "https://i.ibb.co/Kc3MTRNm/caarton-character.png",
   backgroundUrl = "https://i.ibb.co/nHk8jc8/cloud-image.jpg",
-  likes = 72900,
-  posts = 828,
-  views = 342900,
+  likes = 0,
+  posts = 0,
+  comments = 0,
   instagramUrl,
   twitterUrl,
   threadsUrl,
@@ -137,7 +137,7 @@ export function ProfileCard({
             {title}
           </p>
 
-          <div className="grid grid-cols-3 gap-4 mb-8 py-5 border-t border-b border-border/50 bg-secondary/10 rounded-2xl">
+          <div className="grid grid-cols-3 gap-2 mb-8 px-1 py-5 border-t border-b border-border/50 bg-secondary/10 rounded-2xl">
             <div className="text-center group relative cursor-help">
               <div className="text-2xl font-semibold font-sans tracking-tight mb-1 transition-transform group-hover:scale-110 group-hover:text-sky-start text-card-foreground">
                 {formatNumber(likes)}
@@ -156,10 +156,10 @@ export function ProfileCard({
             </div>
             <div className="text-center group relative cursor-help">
               <div className="text-2xl font-semibold font-sans tracking-tight mb-1 transition-transform group-hover:scale-110 group-hover:text-sky-start text-card-foreground">
-                {formatNumber(views)}
+                {formatNumber(comments)}
               </div>
               <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-medium">
-                Views
+                Comments
               </div>
             </div>
           </div>

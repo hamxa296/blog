@@ -2,7 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { db, getPostById, type Post, checkIsBookmarked, toggleBookmark } from '../services/firebase';
+import {
+  db,
+  getPostById,
+  type Post,
+  checkIsBookmarked,
+  toggleBookmark,
+  deleteComment,
+  submitContactMessage,
+} from '../services/firebase';
 import { trackActivity } from '../services/analyticsService';
 import { MobileFooter } from '../components/nav/MobileFooter';
 import {
@@ -16,10 +24,16 @@ import {
 } from 'firebase/firestore';
 import { Badge } from '../components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
-import { Clock, ArrowLeft, BookOpen, Bookmark } from 'lucide-react';
+import { Clock, ArrowLeft, BookOpen, Bookmark, Flag, Trash2 } from 'lucide-react';
 import bgImage from "../assets/bgblog.webp";
 import { BlockRenderer } from '../components/renderer/BlockRenderer';
 import { calculateReadTime } from '../types/blockTypes';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { friendlyError } from '../utils/errors';
+import { getOptimizedImageUrl } from '../utils/imageOptimization';
+import { publishedDate } from '../utils/posts';
+
+const MAX_COMMENT_LENGTH = 2000;
 
 interface Comment {
   id: string;
@@ -44,18 +58,27 @@ export const BlogPostDetail: React.FC = () => {
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentInput, setCommentInput] = useState('');
   const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentsError, setCommentsError] = useState(false);
+  /** A comment the reader is about to delete or report, waiting for them to confirm. */
+  const [pendingAction, setPendingAction] = useState<{
+    type: 'delete' | 'report';
+    comment: Comment;
+  } | null>(null);
+  const [reportedIds, setReportedIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!id) return;
+    let cancelled = false;
 
     const fetchPost = async () => {
       setPostLoading(true);
       setPostError('');
       try {
         const res = await getPostById(id);
+        if (cancelled) return;
         if (res.success && res.post) {
           setPost(res.post);
-          
+
           // Basic SEO
           document.title = `${res.post.title} | GIKI Chronicles`;
           const metaDesc = document.querySelector('meta[name="description"]');
@@ -73,13 +96,16 @@ export const BlogPostDetail: React.FC = () => {
           setPostError(res.error || 'Article not found.');
         }
       } catch (err: unknown) {
-        setPostError(err instanceof Error ? err.message : 'Error occurred while loading post.');
+        if (!cancelled) setPostError(friendlyError(err, 'Error occurred while loading post.'));
       } finally {
-        setPostLoading(false);
+        if (!cancelled) setPostLoading(false);
       }
     };
 
     fetchPost();
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   useEffect(() => {
@@ -103,20 +129,23 @@ export const BlogPostDetail: React.FC = () => {
         const items: Comment[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
+          // One incomplete comment must not take the whole page down.
           items.push({
             id: docSnap.id,
             postId: data.postId,
             authorId: data.authorId,
-            authorName: data.authorName,
-            authorPhotoURL: data.authorPhotoURL,
-            content: data.content || data.text || '',
+            authorName: String(data.authorName || 'Member'),
+            authorPhotoURL: typeof data.authorPhotoURL === 'string' ? data.authorPhotoURL : '',
+            content: String(data.content || data.text || ''),
             createdAt: data.createdAt,
           });
         });
         setComments(items);
+        setCommentsError(false);
       },
       (error) => {
         console.error('Comments subscription error:', error);
+        setCommentsError(true);
       },
     );
 
@@ -126,7 +155,7 @@ export const BlogPostDetail: React.FC = () => {
   const handleCommentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || commentInput.trim() === '' || !id) return;
-    if (post?.status === 'draft') return; // Double check in handler
+    if (post?.status !== 'approved') return; // Double check in handler
 
     setCommentSubmitting(true);
 
@@ -146,11 +175,43 @@ export const BlogPostDetail: React.FC = () => {
       setCommentInput('');
     } catch (err: unknown) {
       toast.error(
-        'Failed to submit comment: ' +
-          (err instanceof Error ? err.message : 'Unknown error'),
+        friendlyError(err, "Your comment wasn't posted. Please try again."),
       );
     } finally {
       setCommentSubmitting(false);
+    }
+  };
+
+  const handleConfirmAction = async () => {
+    if (!pendingAction || !user) return;
+    const { type, comment } = pendingAction;
+    setPendingAction(null);
+
+    if (type === 'delete') {
+      const res = await deleteComment(comment.id);
+      if (res.success) toast.success('Comment deleted.');
+      else toast.error(res.error || "The comment wasn't deleted. Please try again.");
+      return;
+    }
+
+    // Reports go to the same inbox as the contact form, which admins already check.
+    const res = await submitContactMessage({
+      name: user.displayName || 'Member',
+      email: user.email || '',
+      subject: 'issue',
+      message: [
+        `Reported comment on "${post?.title || 'an article'}"`,
+        `${window.location.origin}/posts/${id}`,
+        `Written by: ${comment.authorName}`,
+        '',
+        comment.content.slice(0, MAX_COMMENT_LENGTH),
+      ].join('\n'),
+    });
+    if (res.success) {
+      setReportedIds((ids) => [...ids, comment.id]);
+      toast.success('Thanks. An admin will look at this comment.');
+    } else {
+      toast.error("The report wasn't sent. Please try again later.");
     }
   };
 
@@ -171,7 +232,7 @@ export const BlogPostDetail: React.FC = () => {
     }
   };
 
-  const formatDate = (timestamp: { toDate?: () => Date; seconds?: number } | null) => {
+  const formatDate = (timestamp: { toDate?: () => Date; seconds?: number } | null | undefined) => {
     if (!timestamp) return 'Just now';
     const date = timestamp.toDate
       ? timestamp.toDate()
@@ -251,7 +312,7 @@ export const BlogPostDetail: React.FC = () => {
           {post.photoUrl && (
             <div className="relative w-full aspect-[16/9] overflow-hidden">
               <img
-                src={post.photoUrl}
+                src={getOptimizedImageUrl(post.photoUrl, 1600)}
                 alt={post.title}
                 className="w-full h-full object-cover"
               />
@@ -320,7 +381,7 @@ export const BlogPostDetail: React.FC = () => {
                   <div className="flex flex-col text-sm">
                     <span className="font-medium">{post.authorName}</span>
                     <span className="text-muted-foreground text-xs">
-                      {formatDate(post.createdAt as { seconds?: number })}
+                      {formatDate(publishedDate(post) as { seconds?: number } | null)}
                     </span>
                   </div>
                 </div>
@@ -345,10 +406,10 @@ export const BlogPostDetail: React.FC = () => {
                 Discussion
               </h2>
 
-              {post.status === 'draft' ? (
+              {post.status !== 'approved' ? (
                 <div className="mb-6 rounded-xl border border-border/50 bg-background/50 backdrop-blur-sm p-4 text-center">
                   <p className="text-muted-foreground text-sm">
-                    Comments are disabled while this post is a draft.
+                    Comments open once this article is published.
                   </p>
                 </div>
               ) : (
@@ -358,6 +419,8 @@ export const BlogPostDetail: React.FC = () => {
                     onChange={(e) => setCommentInput(e.target.value)}
                     disabled={!user || commentSubmitting}
                     rows={4}
+                    maxLength={MAX_COMMENT_LENGTH}
+                    aria-label="Your comment"
                     placeholder={
                       user
                         ? 'Share your thoughts about this post...'
@@ -387,7 +450,11 @@ export const BlogPostDetail: React.FC = () => {
               <div className="space-y-4">
                 {comments.length === 0 ? (
                   <p className="text-muted-foreground text-sm">
-                    No comments yet. Be the first to share your thoughts!
+                    {commentsError
+                      ? "The comments didn't load. Refresh the page to try again."
+                      : post.status === 'approved'
+                        ? 'No comments yet. Be the first to share your thoughts!'
+                        : 'No comments yet.'}
                   </p>
                 ) : (
                   comments.map((comment) => (
@@ -409,16 +476,45 @@ export const BlogPostDetail: React.FC = () => {
                           <span className="text-sm font-semibold">
                             {comment.authorName}
                           </span>
-                          <span className="text-xs text-muted-foreground">
-                            {formatCommentTime(
-                              comment.createdAt as {
-                                toDate?: () => Date;
-                                seconds?: number;
-                              },
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span>
+                              {formatCommentTime(
+                                comment.createdAt as {
+                                  toDate?: () => Date;
+                                  seconds?: number;
+                                },
+                              )}
+                            </span>
+                            {user && comment.authorId === user.uid && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingAction({ type: 'delete', comment })}
+                                aria-label="Delete your comment"
+                                title="Delete"
+                                className="p-1.5 -my-1.5 rounded-full hover:text-red-400 transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             )}
-                          </span>
+                            {user && comment.authorId !== user.uid && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingAction({ type: 'report', comment })}
+                                disabled={reportedIds.includes(comment.id)}
+                                aria-label={
+                                  reportedIds.includes(comment.id)
+                                    ? 'Comment reported'
+                                    : `Report ${comment.authorName}'s comment`
+                                }
+                                title={reportedIds.includes(comment.id) ? 'Reported' : 'Report'}
+                                className="p-1.5 -my-1.5 rounded-full hover:text-foreground transition-colors disabled:text-primary"
+                              >
+                                <Flag className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-sm text-muted-foreground whitespace-pre-wrap">
+                        <p className="text-sm text-muted-foreground whitespace-pre-wrap break-words">
                           {comment.content}
                         </p>
                       </div>
@@ -431,6 +527,19 @@ export const BlogPostDetail: React.FC = () => {
         </div>
       </div>
       <MobileFooter />
+      <ConfirmModal
+        isOpen={pendingAction !== null}
+        title={pendingAction?.type === 'delete' ? 'Delete this comment?' : 'Report this comment?'}
+        message={
+          pendingAction?.type === 'delete'
+            ? "It will be removed for everyone. This can't be undone."
+            : 'The admins will see the comment, along with your name and email.'
+        }
+        confirmText={pendingAction?.type === 'delete' ? 'Delete' : 'Report'}
+        variant={pendingAction?.type === 'delete' ? 'danger' : 'primary'}
+        onConfirm={() => void handleConfirmAction()}
+        onCancel={() => setPendingAction(null)}
+      />
     </main>
   );
 };

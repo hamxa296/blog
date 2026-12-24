@@ -7,6 +7,7 @@ import GlobalBackButton from './components/nav/GlobalBackButton';
 import { NotificationBell } from './components/nav/NotificationBell';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { CmsRoute } from './components/CmsRoute';
+import { RouteError } from './components/RouteError';
 import { GuideErrorBoundary } from './components/guide/GuideErrorBoundary';
 import { Toaster } from './components/ui/toaster';
 
@@ -35,6 +36,7 @@ const EditorReviewDetail = lazy(() => import('./pages/EditorReviewDetail').then(
 
 import { initGuidePreload } from './services/guideService';
 import { trackPageView } from './services/analyticsService';
+import { applyCanonicalUrl, applyPageMeta, pageMetaFor } from './utils/pageMeta';
 
 function AppShell() {
   const location = useLocation();
@@ -43,6 +45,11 @@ function AppShell() {
   useEffect(() => {
     initGuidePreload();
   }, []);
+
+  useEffect(() => {
+    applyPageMeta(pageMetaFor(location.pathname));
+    applyCanonicalUrl(location.pathname);
+  }, [location.pathname]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -87,68 +94,75 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <AppShell />,
+    errorElement: <RouteError />,
     children: [
-      { index: true, element: <Home /> },
-      { path: 'about', element: <About /> },
-      { path: 'contact', element: <Contact /> },
-      { path: 'guide', element: <GuideErrorBoundary><FreshmanGuide /></GuideErrorBoundary> },
-      { path: 'gallery', element: <Gallery /> },
-      { path: 'map', element: <CampusMap /> },
-      { path: 'login', element: <Login /> },
-      { path: 'signup', element: <Signup /> },
       {
-        path: 'profile',
-        element: (
-          <ProtectedRoute>
-            <Profile />
-          </ProtectedRoute>
-        ),
+        // A page that crashes is replaced on its own, so the menu keeps working.
+        errorElement: <RouteError />,
+        children: [
+          { index: true, element: <Home /> },
+          { path: 'about', element: <About /> },
+          { path: 'contact', element: <Contact /> },
+          { path: 'guide', element: <GuideErrorBoundary><FreshmanGuide /></GuideErrorBoundary> },
+          { path: 'gallery', element: <Gallery /> },
+          { path: 'map', element: <CampusMap /> },
+          { path: 'login', element: <Login /> },
+          { path: 'signup', element: <Signup /> },
+          {
+            path: 'profile',
+            element: (
+              <ProtectedRoute>
+                <Profile />
+              </ProtectedRoute>
+            ),
+          },
+          {
+            path: 'write',
+            element: (
+              <ProtectedRoute>
+                <WritePost />
+              </ProtectedRoute>
+            ),
+          },
+          {
+            path: 'cms',
+            element: (
+              <CmsRoute allowedRoles={['admin', 'moderator']}>
+                <CmsDashboard />
+              </CmsRoute>
+            ),
+          },
+          {
+            path: 'admin',
+            element: (
+              <CmsRoute allowedRoles={['admin']}>
+                <CmsDashboard />
+              </CmsRoute>
+            ),
+          },
+          { path: 'editor/login', element: <EditorLogin /> },
+          {
+            path: 'editor',
+            element: (
+              <CmsRoute allowedRoles={[...EDITOR_ROLES]}>
+                <EditorWorkspace />
+              </CmsRoute>
+            ),
+          },
+          {
+            path: 'editor/review/:postId',
+            element: (
+              <CmsRoute allowedRoles={[...EDITOR_ROLES]}>
+                <EditorReviewDetail />
+              </CmsRoute>
+            ),
+          },
+          { path: 'browse', element: <BlogBrowse /> },
+          { path: 'archives', element: <Archives /> },
+          { path: 'posts/:id', element: <BlogPostDetail /> },
+          { path: '*', element: <NotFound /> },
+        ],
       },
-      {
-        path: 'write',
-        element: (
-          <ProtectedRoute>
-            <WritePost />
-          </ProtectedRoute>
-        ),
-      },
-      {
-        path: 'cms',
-        element: (
-          <CmsRoute allowedRoles={['admin', 'moderator']}>
-            <CmsDashboard />
-          </CmsRoute>
-        ),
-      },
-      {
-        path: 'admin',
-        element: (
-          <CmsRoute allowedRoles={['admin']}>
-            <CmsDashboard />
-          </CmsRoute>
-        ),
-      },
-      { path: 'editor/login', element: <EditorLogin /> },
-      {
-        path: 'editor',
-        element: (
-          <CmsRoute allowedRoles={[...EDITOR_ROLES]}>
-            <EditorWorkspace />
-          </CmsRoute>
-        ),
-      },
-      {
-        path: 'editor/review/:postId',
-        element: (
-          <CmsRoute allowedRoles={[...EDITOR_ROLES]}>
-            <EditorReviewDetail />
-          </CmsRoute>
-        ),
-      },
-      { path: 'browse', element: <BlogBrowse /> },
-      { path: 'archives', element: <Archives /> },
-      { path: 'posts/:id', element: <BlogPostDetail /> },
-      { path: '*', element: <NotFound /> },
     ],
   },
 ]);

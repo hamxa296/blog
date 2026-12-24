@@ -2,9 +2,12 @@
 
 import { GrainGradient } from "@paper-design/shaders-react";
 import { useState, useEffect, type ReactNode, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 type AuthMode = "login" | "signup";
+
+const RESET_SENT_MESSAGE =
+  "If that email has an account, a link to set a new password is on its way. Check your spam folder too.";
 
 interface AuthSectionProps {
   mode: AuthMode;
@@ -17,6 +20,8 @@ interface AuthSectionProps {
   loading: boolean;
   googleLoading: boolean;
   error: string;
+  /** Sends a reset link. Only the login page offers it. */
+  onForgotPassword?: (email: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 export default function AuthSection({
@@ -26,19 +31,41 @@ export default function AuthSection({
   loading,
   googleLoading,
   error,
+  onForgotPassword,
 }: AuthSectionProps) {
   const isSignup = mode === "signup";
+  // Keeps the page to return to when switching between logging in and signing up.
+  const { search } = useLocation();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [resetSending, setResetSending] = useState(false);
+  const [resetMessage, setResetMessage] = useState({ text: "", isError: false });
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
 
+  const handleForgotPassword = async () => {
+    if (!onForgotPassword) return;
+    if (!email.trim()) {
+      setResetMessage({ text: "Type your email above first, then press this again.", isError: true });
+      return;
+    }
+    setResetSending(true);
+    const res = await onForgotPassword(email);
+    setResetSending(false);
+    setResetMessage(
+      res.success
+        ? { text: RESET_SENT_MESSAGE, isError: false }
+        : { text: res.error || "Couldn't send the reset email. Please try again.", isError: true }
+    );
+  };
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    setResetMessage({ text: "", isError: false });
     void onSubmit({
       email,
       password,
@@ -122,6 +149,7 @@ export default function AuthSection({
                 value={email}
                 onChange={setEmail}
                 type="email"
+                autoComplete="email"
                 required
               />
 
@@ -130,6 +158,7 @@ export default function AuthSection({
                 value={password}
                 onChange={setPassword}
                 type="password"
+                autoComplete={isSignup ? "new-password" : "current-password"}
                 required
               />
 
@@ -139,13 +168,35 @@ export default function AuthSection({
                   value={confirmPassword}
                   onChange={setConfirmPassword}
                   type="password"
+                  autoComplete="new-password"
                   required
                 />
               )}
 
+              {onForgotPassword && (
+                <div className="space-y-3 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => void handleForgotPassword()}
+                    disabled={resetSending}
+                    className="font-medium text-black/60 underline underline-offset-2 hover:text-black disabled:opacity-60 dark:text-white/55 dark:hover:text-white"
+                  >
+                    {resetSending ? "Sending..." : "Forgot password?"}
+                  </button>
+                  {resetMessage.text && (
+                    <p
+                      role="status"
+                      className={resetMessage.isError ? "text-red-500 dark:text-red-400" : "text-green-700 dark:text-green-400"}
+                    >
+                      {resetMessage.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Error */}
               {error && (
-                <div className="rounded-[10px] border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-400">
                   {error}
                 </div>
               )}
@@ -195,7 +246,7 @@ export default function AuthSection({
                 <>
                   Already have an account?{" "}
                   <Link
-                    to="/login"
+                    to={`/login${search}`}
                     className="font-medium text-black underline underline-offset-2 dark:text-white"
                   >
                     Log in
@@ -205,7 +256,7 @@ export default function AuthSection({
                 <>
                   Don&apos;t have an account?{" "}
                   <Link
-                    to="/signup"
+                    to={`/signup${search}`}
                     className="font-medium text-black underline underline-offset-2 dark:text-white"
                   >
                     Sign up
@@ -312,12 +363,14 @@ function FieldBox({
   onChange,
   type = "text",
   required,
+  autoComplete,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   type?: string;
   required?: boolean;
+  autoComplete?: string;
 }) {
   const [isFocused, setIsFocused] = useState(false);
   const showLabel = !isFocused && !value;
@@ -329,6 +382,7 @@ function FieldBox({
         type={type}
         value={value}
         required={required}
+        autoComplete={autoComplete}
         aria-label={label}
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}

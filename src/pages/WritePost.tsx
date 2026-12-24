@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import writebg from "../assets/bgblog.webp";
 import {
@@ -10,7 +10,7 @@ import {
   type PostLanguage,
 } from '../services/firebase';
 import { submitForReview, notifyEditorByEmail } from '../services/editorialService';
-import { uploadImageToCloudinary } from '../services/cloudinary';
+import { uploadBlockImages, uploadImageToCloudinary } from '../services/cloudinary';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { ImageIcon } from 'lucide-react';
@@ -23,6 +23,59 @@ import {
   createBlock,
 } from '../types/blockTypes';
 import { sanitizeBlocks } from '../utils/sanitize';
+import { DEFAULT_HEADER_IMAGE, POST_GENRES, isValidHeaderImage } from '../utils/posts';
+import {
+  draftSnapshot,
+  isLocalDraftOutdated,
+  readLocalDraft,
+  writeLocalDraft,
+  type DraftFields,
+  type LocalDraft,
+} from '../utils/localDraft';
+
+/** Statuses in which an author can change the article. */
+const EDITABLE_STATUSES = ['', 'draft', 'pending', 'changes_requested', 'rejected'];
+
+const EMPTY_FIELDS: DraftFields = {
+  title: '',
+  description: '',
+  photoUrl: '',
+  genre: 'General',
+  tags: '',
+  language: 'en',
+  blocks: [],
+};
+
+/** Fills the gaps in a copy kept on this device, which may come from an older version of the site. */
+function completeDraft(draft: LocalDraft, fallback: DraftFields): DraftFields {
+  return {
+    title: draft.title || fallback.title,
+    description: draft.description || fallback.description,
+    photoUrl: draft.photoUrl ?? fallback.photoUrl,
+    genre: draft.genre || fallback.genre,
+    tags: draft.tags || fallback.tags,
+    language: draft.language === 'ur' || draft.language === 'en' ? draft.language : fallback.language,
+    blocks: draft.blocks?.length ? draft.blocks : fallback.blocks,
+  };
+}
+
+function savedFields(post: Post): DraftFields {
+  // Handles both block JSON and the older HTML articles
+  const { blocks: loaded, isLegacy } = deserializeContent(post.content || '');
+  return {
+    title: post.title || '',
+    description: post.description || '',
+    // Saved articles without a header carry the default picture, which isn't the author's choice.
+    photoUrl: post.photoUrl === DEFAULT_HEADER_IMAGE ? '' : post.photoUrl || '',
+    genre: post.genre || 'General',
+    tags: post.tags ? post.tags.join(', ') : '',
+    language: post.language === 'ur' ? 'ur' : 'en',
+    blocks:
+      isLegacy && post.content
+        ? [{ id: 'legacy', type: 'paragraph', data: { html: post.content } }]
+        : loaded,
+  };
+}
 
 export const WritePost: React.FC = () => {
   const navigate = useNavigate();
@@ -50,137 +103,189 @@ export const WritePost: React.FC = () => {
   const storageKey = postIdToEdit ? `giki_draft_${postIdToEdit}` : 'giki_draft_new';
   const [isAutoSaving, setIsAutoSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  /** A copy on this device that is older than the saved article. The author decides what to do with it. */
+  const [outdatedCopy, setOutdatedCopy] = useState<LocalDraft | null>(null);
+  /** The content as last loaded or saved. Autosave only runs once it changes. */
+  const savedSnapshot = useRef('');
+  const savedUpdatedAt = useRef<number | undefined>(undefined);
+
+  const fields = useMemo<DraftFields>(
+    () => ({ title, description, photoUrl, genre, tags, language, blocks }),
+    [title, description, photoUrl, genre, tags, language, blocks],
+  );
+
+  const applyFields = (next: DraftFields) => {
+    setTitle(next.title);
+    setDescription(next.description);
+    setPhotoUrl(next.photoUrl);
+    setGenre(next.genre);
+    setTags(next.tags);
+    setLanguage(next.language);
+    setBlocks(next.blocks.length > 0 ? next.blocks : [createBlock('paragraph')]);
+  };
 
   useEffect(() => {
-    const EDITABLE_STATUSES = ['draft', 'changes_requested', ''];
+    let cancelled = false;
+    setOutdatedCopy(null);
 
-    const loadLocalDraft = () => {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (parsed && typeof parsed === 'object') {
-            if (parsed.title) setTitle(parsed.title);
-            if (parsed.description) setDescription(parsed.description);
-            if (parsed.genre) setGenre(parsed.genre);
-            if (parsed.tags) setTags(parsed.tags);
-            if (parsed.language === 'ur' || parsed.language === 'en') setLanguage(parsed.language);
-            if (parsed.blocks && Array.isArray(parsed.blocks)) {
-              setBlocks(parsed.blocks.length > 0 ? parsed.blocks : [createBlock('paragraph')]);
-            }
-            setStatusMsg({ text: 'Restored from local draft.', type: 'info' });
-            setTimeout(() => setStatusMsg({ text: '', type: '' }), 3000);
-          }
-        } catch (err) {
-          console.error("Failed to parse local draft", err);
+    const showRestored = () => {
+      setStatusMsg({ text: 'Restored unsaved changes from this device.', type: 'info' });
+      setTimeout(() => setStatusMsg({ text: '', type: '' }), 3000);
+    };
+
+    const loadPost = async (postId: string) => {
+      setLoading(true);
+      setStatusMsg({ text: 'Loading post...', type: 'info' });
+      try {
+        const res = await getPostForEditing(postId);
+        if (cancelled) return;
+        if (!res.success || !res.post) {
+          setStatusMsg({ text: res.error || 'Failed to load post.', type: 'error' });
+          return;
         }
+        const post = res.post as Post;
+        const saved = savedFields(post);
+        const updatedAt = post.updatedAt?.toMillis?.();
+        savedUpdatedAt.current = updatedAt;
+        savedSnapshot.current = draftSnapshot({
+          ...saved,
+          blocks: saved.blocks.length > 0 ? saved.blocks : [createBlock('paragraph')],
+        });
+        setPostStatus(post.status || '');
+        setFeedbackHistory(post.feedbackHistory || []);
+        setRejectionReason(post.rejectionReason || '');
+        setStatusMsg({ text: '', type: '' });
+
+        const local = readLocalDraft(storageKey);
+        const restored = local && completeDraft(local, saved);
+        if (
+          !restored ||
+          !EDITABLE_STATUSES.includes(post.status) ||
+          draftSnapshot(restored) === savedSnapshot.current
+        ) {
+          localStorage.removeItem(storageKey);
+          applyFields(saved);
+        } else if (isLocalDraftOutdated(local, updatedAt)) {
+          setOutdatedCopy(local);
+          applyFields(saved);
+        } else {
+          applyFields(restored);
+          showRestored();
+        }
+      } catch (err: unknown) {
+        if (cancelled) return;
+        setStatusMsg({
+          text: err instanceof Error ? err.message : 'Error loading post.',
+          type: 'error',
+        });
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
 
     if (postIdToEdit) {
-      const loadPost = async () => {
-        setLoading(true);
-        setStatusMsg({ text: 'Loading post...', type: 'info' });
-        try {
-          const res = await getPostForEditing(postIdToEdit);
-          if (res.success && res.post) {
-            const p = res.post as Post;
-            setTitle(p.title);
-            setDescription(p.description || '');
-            setPhotoUrl(p.photoUrl || '');
-            setGenre(p.genre || 'General');
-            setTags(p.tags ? p.tags.join(', ') : '');
-            setLanguage(p.language === 'ur' ? 'ur' : 'en');
-            setPostStatus(p.status || '');
-            setFeedbackHistory(p.feedbackHistory || []);
-            setRejectionReason(p.rejectionReason || '');
-            // Deserialize content — handles both block JSON and legacy HTML
-            const { blocks: loaded, isLegacy } = deserializeContent(p.content || '');
-            if (isLegacy && p.content) {
-              // Wrap legacy HTML in a single paragraph block for editing
-              setBlocks([{ id: 'legacy', type: 'paragraph', data: { html: p.content } }]);
-            } else {
-              setBlocks(loaded.length > 0 ? loaded : [createBlock('paragraph')]);
-            }
-            setStatusMsg({ text: '', type: '' });
-
-            // Only restore from localStorage if the post is in an editable state.
-            // For submitted/approved/rejected posts, the stale local copy is discarded.
-            if (EDITABLE_STATUSES.includes(p.status)) {
-              loadLocalDraft();
-            } else {
-              localStorage.removeItem(storageKey);
-            }
-          } else {
-            setStatusMsg({ text: res.error || 'Failed to load post.', type: 'error' });
-          }
-        } catch (err: unknown) {
-          setStatusMsg({
-            text: err instanceof Error ? err.message : 'Error loading post.',
-            type: 'error',
-          });
-        } finally {
-          setLoading(false);
-        }
-      };
-      loadPost();
+      void loadPost(postIdToEdit);
     } else {
-      // New post: immediately try to load local draft
-      loadLocalDraft();
+      savedUpdatedAt.current = undefined;
+      savedSnapshot.current = draftSnapshot({ ...EMPTY_FIELDS, blocks: [createBlock('paragraph')] });
+      setPostStatus('');
+      setFeedbackHistory([]);
+      setRejectionReason('');
+      const local = readLocalDraft(storageKey);
+      applyFields(local ? completeDraft(local, EMPTY_FIELDS) : EMPTY_FIELDS);
+      if (local) showRestored();
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [postIdToEdit, storageKey]);
 
-  // Auto-save effect — only runs for posts that the author is actively editing.
-  // Submitted / approved / rejected posts must not be written back to localStorage.
-  useEffect(() => {
-    const isEditable = postStatus === 'draft' || postStatus === 'changes_requested' || postStatus === '';
-    if (!isEditable) return;
+  const isLocked = !EDITABLE_STATUSES.includes(postStatus);
 
-    // Prevent saving default empty state
-    if (!title && blocks.length === 1 && blocks[0].type === 'paragraph' && !blocks[0].data.html) {
-      return;
-    }
+  // Auto-save to this device, once the author has changed something.
+  useEffect(() => {
+    if (isLocked || loading) return;
+    if (draftSnapshot(fields) === savedSnapshot.current) return;
 
     const handler = setTimeout(() => {
       setIsAutoSaving(true);
-      const draft = {
-        title,
-        description,
-        genre,
-        tags,
-        language,
-        blocks: blocks.map(b => {
-          // Do not attempt to stringify File objects
-          if (b.type === 'image' && b.data._file) {
-            const { _file, ...rest } = b.data;
-            return { ...b, data: rest };
-          }
-          return b;
-        }),
-        updatedAt: Date.now()
-      };
-      localStorage.setItem(storageKey, JSON.stringify(draft));
-      setLastSaved(new Date());
+      if (writeLocalDraft(storageKey, fields, savedUpdatedAt.current)) setLastSaved(new Date());
       setIsAutoSaving(false);
     }, 3000); // 3-second debounce
 
     return () => clearTimeout(handler);
-  }, [title, description, genre, tags, language, blocks, storageKey, postStatus]);
+  }, [fields, storageKey, isLocked, loading]);
 
+  // Closing the tab right after typing shouldn't lose the last few seconds.
+  useEffect(() => {
+    if (isLocked || loading) return;
+    const saveNow = () => {
+      if (draftSnapshot(fields) !== savedSnapshot.current) {
+        writeLocalDraft(storageKey, fields, savedUpdatedAt.current);
+      }
+    };
+    window.addEventListener('pagehide', saveNow);
+    return () => window.removeEventListener('pagehide', saveNow);
+  }, [fields, storageKey, isLocked, loading]);
+
+  const restoreOutdatedCopy = () => {
+    if (!outdatedCopy) return;
+    applyFields(completeDraft(outdatedCopy, fields));
+    setOutdatedCopy(null);
+  };
+
+  const discardOutdatedCopy = () => {
+    localStorage.removeItem(storageKey);
+    setOutdatedCopy(null);
+  };
+
+  /** Records that what is on screen is now saved, so autosave waits for the next change. */
+  const markSaved = (savedPhotoUrl: string, content: string) => {
+    localStorage.removeItem(storageKey);
+    setOutdatedCopy(null);
+    savedSnapshot.current = draftSnapshot({
+      ...fields,
+      photoUrl: savedPhotoUrl === DEFAULT_HEADER_IMAGE ? '' : savedPhotoUrl,
+      blocks: JSON.parse(content) as Block[],
+    });
+  };
+
+  /** Uploads a newly chosen header image. Returns null, with a message shown, when that fails. */
+  const getHeaderImage = async (): Promise<string | null> => {
+    if (imageFile) {
+      const uploadRes = await uploadImageToCloudinary(imageFile);
+      if (!uploadRes.success || !uploadRes.imageUrl) {
+        setStatusMsg({ text: 'Failed to upload header image: ' + uploadRes.error, type: 'error' });
+        return null;
+      }
+      setPhotoUrl(uploadRes.imageUrl);
+      setImageFile(null);
+      return uploadRes.imageUrl;
+    }
+    if (!isValidHeaderImage(photoUrl)) {
+      setStatusMsg({
+        text: 'The header image must be a web address that starts with https://. Fix it, or leave it empty.',
+        type: 'error',
+      });
+      return null;
+    }
+    return photoUrl.trim() || DEFAULT_HEADER_IMAGE;
+  };
+
+  /** Uploads images inside the article. Returns null, with a message shown, when any of them fails. */
   const getContentString = async (): Promise<string | null> => {
-    // Upload any image blocks that have a pending _file
-    const uploadedBlocks: Block[] = await Promise.all(
-      blocks.map(async (b) => {
-        if (b.type === 'image' && b.data._file) {
-          const res = await uploadImageToCloudinary(b.data._file);
-          if (res.success && res.imageUrl) {
-            return { ...b, data: { url: res.imageUrl, caption: b.data.caption } };
-          }
-        }
-        return b;
-      }),
-    );
-    const cleanBlocks = sanitizeBlocks(uploadedBlocks);
+    const uploaded = await uploadBlockImages(blocks);
+    if (uploaded.error) {
+      setBlocks(uploaded.blocks);
+      setStatusMsg({
+        text: `An image in your article didn't upload, so nothing was saved yet. ${uploaded.error} Try again, or remove the image.`,
+        type: 'error',
+      });
+      return null;
+    }
+
+    const cleanBlocks = sanitizeBlocks(uploaded.blocks);
     setBlocks(cleanBlocks);
     return serializeBlocks(cleanBlocks);
   };
@@ -197,24 +302,11 @@ export const WritePost: React.FC = () => {
     setStatusMsg({ text: 'Uploading and submitting...', type: 'info' });
 
     try {
-      let finalPhotoUrl = photoUrl;
-      if (imageFile) {
-        const uploadRes = await uploadImageToCloudinary(imageFile);
-        if (uploadRes.success && uploadRes.imageUrl) {
-          finalPhotoUrl = uploadRes.imageUrl;
-        } else {
-          setStatusMsg({ text: 'Failed to upload header image: ' + uploadRes.error, type: 'error' });
-          setLoading(false);
-          return;
-        }
-      }
-
-      if (!finalPhotoUrl) {
-        finalPhotoUrl = '/background.webp';
-      }
+      const finalPhotoUrl = await getHeaderImage();
+      if (finalPhotoUrl === null) return;
 
       const content = await getContentString();
-      if (!content) { setLoading(false); return; }
+      if (content === null) return;
 
       const res = await submitForReview({
         title,
@@ -228,13 +320,13 @@ export const WritePost: React.FC = () => {
       });
 
       if (res.success) {
-        localStorage.removeItem(storageKey);
+        markSaved(finalPhotoUrl, content);
         const isResubmit = postStatus === 'changes_requested';
         setPostStatus('pending');
         setStatusMsg({
           text: isResubmit
             ? 'Resubmitted to your editor. They have been notified.'
-            : 'Article submitted for review. An editor has been allotted.',
+            : res.error || 'Article submitted for review. An editor has been allotted.',
           type: 'success',
         });
         setTimeout(() => navigate('/profile'), 2000);
@@ -258,24 +350,11 @@ export const WritePost: React.FC = () => {
     setStatusMsg({ text: 'Saving draft...', type: 'info' });
 
     try {
-      let finalPhotoUrl = photoUrl;
-      if (imageFile) {
-        const uploadRes = await uploadImageToCloudinary(imageFile);
-        if (uploadRes.success && uploadRes.imageUrl) {
-          finalPhotoUrl = uploadRes.imageUrl;
-        } else {
-          setStatusMsg({ text: 'Failed to upload header image: ' + uploadRes.error, type: 'error' });
-          setLoading(false);
-          return;
-        }
-      }
-
-      if (!finalPhotoUrl) {
-        finalPhotoUrl = '/background.webp';
-      }
+      const finalPhotoUrl = await getHeaderImage();
+      if (finalPhotoUrl === null) return;
 
       const content = await getContentString();
-      if (!content) { setLoading(false); return; }
+      if (content === null) return;
 
       const res = await savePostAsDraft(
         { title, content, description, photoUrl: finalPhotoUrl, genre, tags, language },
@@ -283,7 +362,7 @@ export const WritePost: React.FC = () => {
       );
 
       if (res.success) {
-        localStorage.removeItem(storageKey);
+        markSaved(finalPhotoUrl, content);
         const targetId = res.postId || postIdToEdit;
         if (shouldPreview) {
           setStatusMsg({ text: 'Draft saved. Redirecting to preview...', type: 'success' });
@@ -293,7 +372,15 @@ export const WritePost: React.FC = () => {
           navigate(`/posts/${targetId}`);
         } else {
           setStatusMsg({ text: 'Draft saved!', type: 'success' });
-          if (!postIdToEdit && targetId) navigate(`/write?edit=${targetId}`);
+          if (!postIdToEdit && targetId) {
+            navigate(`/write?edit=${targetId}`);
+          } else if (postIdToEdit) {
+            const saved = await getPostForEditing(postIdToEdit);
+            if (saved.success && saved.post) {
+              savedUpdatedAt.current = saved.post.updatedAt?.toMillis?.();
+              setPostStatus(saved.post.status);
+            }
+          }
         }
       } else {
         setStatusMsg({ text: res.error || 'Failed to save draft.', type: 'error' });
@@ -305,7 +392,26 @@ export const WritePost: React.FC = () => {
     }
   };
 
-    const handleDeleteDraft = () => {
+  /** Saving a submitted article turns it back into a draft, so check that's intended. */
+  const requestSaveDraft = (shouldPreview: boolean) => {
+    if (postStatus !== 'pending') {
+      void handleSaveDraft(shouldPreview);
+      return;
+    }
+    setModalConfig({
+      isOpen: true,
+      title: 'Take this article out of review?',
+      message:
+        'It is waiting for an editor. Saving it as a draft takes it out of the queue until you submit it again.',
+      variant: 'warning',
+      onConfirm: () => {
+        setModalConfig(prev => ({ ...prev, isOpen: false }));
+        void handleSaveDraft(shouldPreview);
+      },
+    });
+  };
+
+  const handleDeleteDraft = () => {
     if (!postIdToEdit || loading) return;
     
     setModalConfig({
@@ -433,6 +539,32 @@ export const WritePost: React.FC = () => {
           </div>
         )}
 
+        {isLocked && (
+          <div className="mb-4 w-full max-w-[95vw] md:max-w-[85vw] lg:max-w-[75vw] xl:max-w-5xl rounded-xl border border-sky-500/40 bg-sky-950/95 p-4 text-sm text-sky-100">
+            {postStatus === 'under_review'
+              ? "An editor is reviewing this article, so it can't be changed right now. You'll be notified when they publish it or ask for changes."
+              : "This article is published, so it can't be edited here. To change something, use the contact page."}
+          </div>
+        )}
+
+        {outdatedCopy && (
+          <div className="mb-4 w-full max-w-[95vw] md:max-w-[85vw] lg:max-w-[75vw] xl:max-w-5xl rounded-xl border border-amber-500/40 bg-amber-950/95 p-4 text-sm text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p>
+              This device has unsaved changes
+              {outdatedCopy.updatedAt ? ` from ${new Date(outdatedCopy.updatedAt).toLocaleString()}` : ''}, but
+              the article has been saved since then. You're looking at the saved version.
+            </p>
+            <div className="flex gap-2 shrink-0">
+              <Button type="button" variant="outline" onClick={restoreOutdatedCopy} className="border-amber-500/40 bg-transparent text-amber-100 hover:bg-amber-900/40 hover:text-white">
+                Use this device's version
+              </Button>
+              <Button type="button" variant="outline" onClick={discardOutdatedCopy} className="border-neutral-700 bg-transparent text-neutral-300 hover:bg-neutral-800 hover:text-white">
+                Discard it
+              </Button>
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={handlePublish}
           onKeyDown={(e) => {
@@ -443,6 +575,7 @@ export const WritePost: React.FC = () => {
           }}
           className="w-full max-w-[95vw] md:max-w-[85vw] lg:max-w-[75vw] xl:max-w-5xl bg-black/80 backdrop-blur-md rounded-2xl border border-neutral-700 p-5 space-y-4"
         >
+          <div inert={isLocked} className={cn('space-y-4', isLocked && 'opacity-70')}>
           {/* Language selector */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-neutral-500 uppercase tracking-widest shrink-0">Script</span>
@@ -502,7 +635,7 @@ export const WritePost: React.FC = () => {
                 onChange={(e) => setGenre(e.target.value)}
                 className="w-full appearance-none bg-black/50 border border-neutral-700 text-white rounded-lg px-4 py-2.5 pr-10 focus:outline-none text-sm"
               >
-                {['General','Academic','Cultural','Sports','Campus Life','Freshman Tips','Societies','Culture','Profiles','Events','Guides','Photo Story'].map(g => (
+                {(POST_GENRES as readonly string[]).concat((POST_GENRES as readonly string[]).includes(genre) ? [] : genre).map(g => (
                   <option key={g} value={g}>{g}</option>
                 ))}
               </select>
@@ -537,7 +670,9 @@ export const WritePost: React.FC = () => {
           {/* Header image */}
           <div className="grid sm:grid-cols-[1fr_auto] gap-3">
             <input
-              type="url"
+              type="text"
+              inputMode="url"
+              aria-label="Header image URL"
               value={photoUrl}
               onChange={(e) => setPhotoUrl(e.target.value)}
               placeholder="Header image URL..."
@@ -573,6 +708,8 @@ export const WritePost: React.FC = () => {
             )}
           </div>
 
+          </div>
+
           {/* Actions */}
           <div className="flex flex-col sm:flex-row gap-2 justify-between pt-1">
             <div className="flex gap-2">
@@ -605,11 +742,11 @@ export const WritePost: React.FC = () => {
                 </Button>
               )}
             </div>
-            <div className="flex gap-2">
+            {!isLocked && <div className="flex gap-2">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => handleSaveDraft(true)}
+                onClick={() => requestSaveDraft(true)}
                 disabled={loading}
                 className="border-neutral-700 bg-neutral-800/80 text-white hover:text-white hover:bg-neutral-700"
               >
@@ -618,7 +755,7 @@ export const WritePost: React.FC = () => {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => handleSaveDraft(false)}
+                onClick={() => requestSaveDraft(false)}
                 disabled={loading}
                 className="border-neutral-700 bg-black/50 text-neutral-300 hover:text-white hover:bg-neutral-700"
               >
@@ -635,7 +772,7 @@ export const WritePost: React.FC = () => {
                     ? 'Resubmit to Editor'
                     : 'Submit for Review'}
               </Button>
-            </div>
+            </div>}
           </div>
         </form>
       </div>

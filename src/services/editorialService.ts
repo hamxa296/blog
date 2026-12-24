@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -28,6 +29,10 @@ import {
   queueResubmissionEmail,
   queueRejectionEmail,
 } from './emailService';
+import { friendlyError } from '../utils/errors';
+
+/** Statuses that count towards an editor's open articles. */
+const ACTIVE_STATUSES: PostStatus[] = ['pending', 'under_review', 'changes_requested'];
 
 export type EditorRef = { uid: string; displayName: string; email?: string };
 
@@ -54,7 +59,7 @@ export async function createNotification(
     console.error('createNotification error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to create notification.',
+      error: friendlyError(error, 'Failed to create notification.'),
     };
   }
 }
@@ -92,9 +97,10 @@ export async function findLeastLoadedEditor(): Promise<EditorRef | null> {
       return null;
     }
 
-    const chosen = activeEditors.reduce((prev, curr) => curr.load < prev.load ? curr : prev);
-    console.log('[findLeastLoadedEditor] Chosen:', chosen.displayName, '(load:', chosen.load, ')');
-    return chosen;
+    // Pick at random among the least busy, so a tie doesn't always land on the same person.
+    const lowest = Math.min(...activeEditors.map((e) => e.load));
+    const candidates = activeEditors.filter((e) => e.load === lowest);
+    return candidates[Math.floor(Math.random() * candidates.length)];
   } catch (error) {
     console.error('[findLeastLoadedEditor] Error:', error);
     return null;
@@ -102,6 +108,29 @@ export async function findLeastLoadedEditor(): Promise<EditorRef | null> {
 }
 
 
+
+/**
+ * Keeps an editor's open-article counter roughly current between visits.
+ * The rules may only let editors change their own counter, so a refusal is expected.
+ * `syncEditorLoads` sets the exact number whenever staff open the workspace.
+ */
+function adjustEditorLoad(editorId: string, change: 1 | -1) {
+  updateDoc(doc(db, 'users', editorId), { editorialLoad: increment(change) }).catch((err) => {
+    console.warn('Could not update editor load:', err);
+  });
+}
+
+/** Published articles drop their stored addresses, so fall back to the user's own record. */
+async function resolveEmail(stored: string | undefined, userId: string): Promise<string | undefined> {
+  if (stored) return stored;
+  try {
+    const snap = await getDoc(doc(db, 'users', userId));
+    return (snap.data()?.email as string | undefined) || undefined;
+  } catch (err) {
+    console.warn('Could not look up an email address:', err);
+    return undefined;
+  }
+}
 
 async function stampAssignment(
   postId: string,
@@ -111,6 +140,7 @@ async function stampAssignment(
   senderId: string,
   senderName: string,
   message: string,
+  alreadyCounted: boolean,
 ) {
   await updateDoc(doc(db, 'posts', postId), {
     assignedEditorId: editor.uid,
@@ -121,10 +151,7 @@ async function stampAssignment(
     updatedAt: serverTimestamp(),
   });
 
-  // Increment the editor's active load counter (used by findLeastLoadedEditor)
-  void updateDoc(doc(db, 'users', editor.uid), {
-    editorialLoad: increment(1),
-  });
+  if (!alreadyCounted) adjustEditorLoad(editor.uid, 1);
 
   await createNotification({
     recipientId: editor.uid,
@@ -234,6 +261,7 @@ export async function submitForReview(params: {
       isResubmit
         ? `${senderName} resubmitted "${params.title}" for your review.`
         : `New article "${params.title}" has been allotted to your queue.`,
+      hasExistingEditor && ACTIVE_STATUSES.includes(existing?.status as PostStatus),
     );
 
     // Email the assigned editor — both on first allotment and on resubmission
@@ -256,7 +284,7 @@ export async function submitForReview(params: {
     console.error('submitForReview error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Submission failed.',
+      error: friendlyError(error, 'Submission failed.'),
     };
   }
 }
@@ -280,7 +308,7 @@ export async function markUnderReview(postId: string): Promise<{ success: boolea
   } catch (error: unknown) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to mark under review.',
+      error: friendlyError(error, 'Failed to mark under review.'),
     };
   }
 }
@@ -314,9 +342,10 @@ export async function approvePost(postId: string): Promise<{ success: boolean; e
       message: `Your article "${post.title}" is now live on GIKI Chronicles!`,
     });
 
-    if (post.authorEmail) {
+    const authorEmail = await resolveEmail(post.authorEmail, post.authorId);
+    if (authorEmail) {
       await queuePublicationEmail({
-        to: post.authorEmail,
+        to: authorEmail,
         authorName: post.authorName,
         postTitle: post.title,
         postId,
@@ -325,17 +354,21 @@ export async function approvePost(postId: string): Promise<{ success: boolean; e
 
     // Decrement the editor's load counter — article is resolved
     if (post.assignedEditorId) {
-      void updateDoc(doc(db, 'users', post.assignedEditorId), {
-        editorialLoad: increment(-1),
-      });
+      adjustEditorLoad(post.assignedEditorId, -1);
     }
+
+    // Anyone can read a published article, so take the private addresses off it.
+    updateDoc(doc(db, 'posts', postId), {
+      authorEmail: deleteField(),
+      assignedEditorEmail: deleteField(),
+    }).catch((err) => console.warn('Could not remove emails from the published article:', err));
 
     return { success: true };
   } catch (error: unknown) {
     console.error('approvePost error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to approve post.',
+      error: friendlyError(error, 'Failed to approve post.'),
     };
   }
 }
@@ -386,9 +419,10 @@ export async function requestChanges(
     });
 
     // Send email to author with feedback details
-    if (post.authorEmail) {
+    const authorEmail = await resolveEmail(post.authorEmail, post.authorId);
+    if (authorEmail) {
       queueChangesRequestedEmail({
-        to: post.authorEmail,
+        to: authorEmail,
         authorName: post.authorName,
         postTitle: post.title,
         postId,
@@ -398,7 +432,7 @@ export async function requestChanges(
         if (!res.success) console.error('[requestChanges] Author email failed:', res.error);
       }).catch((e) => console.error('[requestChanges] Author email error:', e));
     } else {
-      console.warn('[requestChanges] No authorEmail on post — skipping revision email.');
+      console.warn('[requestChanges] No email address found for the author — skipping revision email.');
     }
 
     return { success: true };
@@ -406,7 +440,7 @@ export async function requestChanges(
     console.error('requestChanges error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to request changes.',
+      error: friendlyError(error, 'Failed to request changes.'),
     };
   }
 }
@@ -458,9 +492,10 @@ export async function rejectPost(
     });
 
     // Send rejection email to author with the reason
-    if (post.authorEmail) {
+    const authorEmail = await resolveEmail(post.authorEmail, post.authorId);
+    if (authorEmail) {
       void queueRejectionEmail({
-        to: post.authorEmail,
+        to: authorEmail,
         authorName: post.authorName,
         postTitle: post.title,
         rejectionReason: rejectionReason.trim(),
@@ -469,9 +504,7 @@ export async function rejectPost(
 
     // Decrement the editor's load counter — article is resolved
     if (post.assignedEditorId) {
-      void updateDoc(doc(db, 'users', post.assignedEditorId), {
-        editorialLoad: increment(-1),
-      });
+      adjustEditorLoad(post.assignedEditorId, -1);
     }
 
     return { success: true };
@@ -479,7 +512,7 @@ export async function rejectPost(
     console.error('rejectPost error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to reject post.',
+      error: friendlyError(error, 'Failed to reject post.'),
     };
   }
 }
@@ -507,6 +540,11 @@ export async function reassignPost(
       updatedAt: serverTimestamp(),
     });
 
+    if (ACTIVE_STATUSES.includes(post.status) && post.assignedEditorId !== newEditor.uid) {
+      if (post.assignedEditorId) adjustEditorLoad(post.assignedEditorId, -1);
+      adjustEditorLoad(newEditor.uid, 1);
+    }
+
     await createNotification({
       recipientId: newEditor.uid,
       senderId: editor.uid,
@@ -521,7 +559,7 @@ export async function reassignPost(
   } catch (error: unknown) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to reassign post.',
+      error: friendlyError(error, 'Failed to reassign post.'),
     };
   }
 }
@@ -556,7 +594,7 @@ export async function getEditorialQueue(options?: {
   } catch (error: unknown) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to load editorial queue.',
+      error: friendlyError(error, 'Failed to load editorial queue.'),
     };
   }
 }
@@ -579,7 +617,7 @@ export async function getPublishedByEditor(
   } catch (error: unknown) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to load published archive.',
+      error: friendlyError(error, 'Failed to load published archive.'),
     };
   }
 }
@@ -587,8 +625,24 @@ export async function getPublishedByEditor(
 export type EditorProfile = EditorRef & {
   role: string;
   editorialLoad: number;
+  /** The counter saved on the editor's record, which can drift from the real number. */
+  storedLoad?: number;
   photoURL?: string;
 };
+
+/**
+ * Writes the real open-article counts back to the saved counters that decide who gets
+ * the next submission. Admins correct everyone's; other staff can only correct their own.
+ */
+export function syncEditorLoads(editors: EditorProfile[], currentUserId: string, isAdmin: boolean) {
+  for (const editor of editors) {
+    if (editor.storedLoad === editor.editorialLoad) continue;
+    if (!isAdmin && editor.uid !== currentUserId) continue;
+    updateDoc(doc(db, 'users', editor.uid), { editorialLoad: editor.editorialLoad }).catch((err) => {
+      console.warn('Could not correct editor load:', err);
+    });
+  }
+}
 
 export async function listActiveEditors(): Promise<{
   success: boolean;
@@ -608,7 +662,6 @@ export async function listActiveEditors(): Promise<{
     //    This runs in an editor/admin context so staff permissions apply.
     //    Query one status at a time (Firestore doesn't support status IN + assignedEditorId
     //    without a composite index per pair).
-    const ACTIVE_STATUSES: PostStatus[] = ['pending', 'under_review', 'changes_requested'];
     const loadMap: Record<string, number> = {};
     staffDocs.forEach((d) => { loadMap[d.id] = 0; });
 
@@ -634,6 +687,7 @@ export async function listActiveEditors(): Promise<{
         email: (data.email as string) || undefined,
         role: (data.role as string) || 'editor',
         editorialLoad: loadMap[d.id] ?? 0, // live count, not stale counter
+        storedLoad: typeof data.editorialLoad === 'number' ? data.editorialLoad : undefined,
         photoURL: (data.photoURL as string) || undefined,
       };
     });
@@ -642,7 +696,7 @@ export async function listActiveEditors(): Promise<{
   } catch (error: unknown) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to list editors.',
+      error: friendlyError(error, 'Failed to list editors.'),
     };
   }
 }
@@ -702,7 +756,7 @@ export async function notifyEditorByEmail(postId: string): Promise<{ success: bo
     console.error('notifyEditorByEmail error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to notify editor.',
+      error: friendlyError(error, 'Failed to notify editor.'),
     };
   }
 }

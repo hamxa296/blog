@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import {
   db,
   updateUserProfile,
+  resendVerificationEmail,
   type Post,
 } from '../services/firebase';
+import { friendlyError } from '../utils/errors';
 import { uploadImageToCloudinary } from '../services/cloudinary';
 import {
   collection,
@@ -67,6 +70,7 @@ export const Profile: React.FC = () => {
   const [hasLoadedComments, setHasLoadedComments] = useState(false);
 
   const [bioText, setBioText] = useState('No bio yet.');
+  const [verificationSending, setVerificationSending] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -145,8 +149,8 @@ export const Profile: React.FC = () => {
     }
   };
 
-  const loadMyPosts = async () => {
-    if (!user || hasLoadedPosts) return;
+  const loadMyPosts = async (force = false) => {
+    if (!user || (hasLoadedPosts && !force)) return;
     setMyPostsLoading(true);
 
     try {
@@ -154,7 +158,7 @@ export const Profile: React.FC = () => {
         collection(db, 'posts'),
         where('authorId', '==', user.uid),
         orderBy('createdAt', 'desc'),
-        limit(9),
+        limit(100),
       );
       const snapshot = await getDocs(q);
       const postsList = snapshot.docs.map(
@@ -164,13 +168,14 @@ export const Profile: React.FC = () => {
       setHasLoadedPosts(true);
     } catch (err) {
       console.error('Error loading my posts:', err);
+      toast.error(`Your articles didn't load. ${friendlyError(err)}`);
     } finally {
       setMyPostsLoading(false);
     }
   };
 
-  const loadBookmarks = async () => {
-    if (!user || hasLoadedBookmarks) return;
+  const loadBookmarks = async (force = false) => {
+    if (!user || (hasLoadedBookmarks && !force)) return;
     setBookmarksLoading(true);
 
     try {
@@ -188,24 +193,24 @@ export const Profile: React.FC = () => {
         return;
       }
 
-      const fetchedPosts: Post[] = [];
-      for (const pid of postIds) {
-        const postDoc = await getDoc(doc(db, 'posts', pid));
-        if (postDoc.exists()) {
-          fetchedPosts.push({ id: postDoc.id, ...postDoc.data() } as Post);
-        }
-      }
-      setBookmarks(fetchedPosts);
+      // An article that was taken down can't be read any more, so leave it out of the list.
+      const postDocs = await Promise.all(
+        postIds.map((pid) => getDoc(doc(db, 'posts', pid)).catch(() => null)),
+      );
+      setBookmarks(
+        postDocs.flatMap((d) => (d?.exists() ? [{ id: d.id, ...d.data() } as Post] : [])),
+      );
       setHasLoadedBookmarks(true);
     } catch (err) {
       console.error('Error loading bookmarks:', err);
+      toast.error(`Your bookmarks didn't load. ${friendlyError(err)}`);
     } finally {
       setBookmarksLoading(false);
     }
   };
 
-  const loadComments = async () => {
-    if (!user || hasLoadedComments) return;
+  const loadComments = async (force = false) => {
+    if (!user || (hasLoadedComments && !force)) return;
     setCommentsLoading(true);
 
     try {
@@ -240,6 +245,7 @@ export const Profile: React.FC = () => {
       setHasLoadedComments(true);
     } catch (err) {
       console.error('Error loading comments:', err);
+      toast.error(`Your comments didn't load. ${friendlyError(err)}`);
     } finally {
       setCommentsLoading(false);
     }
@@ -284,16 +290,12 @@ export const Profile: React.FC = () => {
         if (uploadRes.success && uploadRes.imageUrl) {
           finalPhotoURL = uploadRes.imageUrl;
         } else {
-          alert('Failed to upload avatar: ' + uploadRes.error);
+          toast.error("Your photo didn't upload, so nothing was saved. " + (uploadRes.error || ''));
+          return;
         }
       }
 
-      await updateProfile(user, {
-        displayName: editDisplayName,
-        photoURL: finalPhotoURL,
-      });
-
-      await updateUserProfile(user.uid, {
+      const res = await updateUserProfile(user.uid, {
         displayName: editDisplayName,
         photoURL: finalPhotoURL,
         bio: editBio,
@@ -301,22 +303,40 @@ export const Profile: React.FC = () => {
         twitterUrl: editTwitterUrl,
         threadsUrl: editThreadsUrl,
       });
+      if (!res.success) {
+        toast.error("Your profile wasn't saved. " + res.error);
+        return;
+      }
 
+      await updateProfile(user, {
+        displayName: editDisplayName,
+        photoURL: finalPhotoURL,
+      });
 
-
+      toast.success('Profile saved.');
       setBioText(editBio);
       await refreshProfile();
       setIsEditModalOpen(false);
       setAvatarFile(null);
       setAvatarPreviewUrl('');
     } catch (err: unknown) {
-      alert(
-        'Error saving profile details: ' +
-          (err instanceof Error ? err.message : 'Unknown error'),
-      );
+      toast.error(friendlyError(err, "Your profile wasn't saved. Please try again."));
     } finally {
       setSaveLoading(false);
     }
+  };
+
+  const needsVerification =
+    !!user &&
+    !user.emailVerified &&
+    user.providerData.some((provider) => provider.providerId === 'password');
+
+  const handleResendVerification = async () => {
+    setVerificationSending(true);
+    const res = await resendVerificationEmail();
+    setVerificationSending(false);
+    if (res.success) toast.success(`We sent a link to ${user?.email}. Check your spam folder too.`);
+    else toast.error(res.error);
   };
 
   const getStatusBadge = (status: Post['status']) => {
@@ -365,7 +385,7 @@ export const Profile: React.FC = () => {
               }
               likes={statsLoading ? 0 : stats.reactions}
               posts={statsLoading ? 0 : stats.posts}
-              views={statsLoading ? 0 : stats.comments}
+              comments={statsLoading ? 0 : stats.comments}
               badgeName={profile?.badge || 'Novice'}
               instagramUrl={profile?.instagramUrl}
               twitterUrl={profile?.twitterUrl}
@@ -410,9 +430,9 @@ export const Profile: React.FC = () => {
                   type="button"
                   onClick={() => {
                     loadStatsAndBio();
-                    if (activeTab === 'posts') loadMyPosts();
-                    if (activeTab === 'bookmarks') loadBookmarks();
-                    if (activeTab === 'comments') loadComments();
+                    if (activeTab === 'posts') loadMyPosts(true);
+                    if (activeTab === 'bookmarks') loadBookmarks(true);
+                    if (activeTab === 'comments') loadComments(true);
                   }}
                   className="flex-1 sm:flex-none rounded-xl px-5 py-2.5 text-sm font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors"
                 >
@@ -420,6 +440,23 @@ export const Profile: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {needsVerification && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-border bg-card p-5 text-sm">
+                <p className="text-muted-foreground">
+                  Your email isn't verified yet. Verifying it makes sure we can reach you about your
+                  articles, and that you can reset your password.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleResendVerification()}
+                  disabled={verificationSending}
+                  className="shrink-0 rounded-xl px-4 py-2 font-medium bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors disabled:opacity-60"
+                >
+                  {verificationSending ? 'Sending...' : 'Send the email'}
+                </button>
+              </div>
+            )}
 
             {/* Main Tabs Container */}
             <div className="rounded-[2rem] border border-border bg-card shadow-sm overflow-hidden min-h-[300px] flex flex-col relative">
@@ -507,9 +544,11 @@ export const Profile: React.FC = () => {
                                   View
                                 </Link>
                               )}
+                              {post.status !== 'approved' && post.status !== 'under_review' && (
                                 <Link to={`/write?edit=${post.id}`} className="text-xs flex-1 text-center rounded-xl bg-secondary py-2 hover:bg-secondary/80 transition">
                                   {post.status === 'changes_requested' ? 'Edit Feedback' : 'Edit'}
                                 </Link>
+                              )}
                             </div>
                           </div>
                         ))}

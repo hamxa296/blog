@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { signUpUser, signInWithGoogle } from '../services/firebase';
 import AuthSection from '../components/auth/AuthSection';
+import { safeNextPath } from '../utils/navigation';
 
 export const Signup: React.FC = () => {
   const [error, setError] = useState('');
@@ -9,6 +10,8 @@ export const Signup: React.FC = () => {
   const [googleLoading, setGoogleLoading] = useState(false);
 
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
 
   const handleSubmit = async (data: {
     email: string;
@@ -25,7 +28,7 @@ export const Signup: React.FC = () => {
     setLoading(true);
     try {
       const res = await signUpUser(data.email, data.password);
-      if (res.success) navigate('/');
+      if (res.success) navigate(nextPath);
       else setError(res.error || 'Signup failed.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'An error occurred.');
@@ -39,7 +42,7 @@ export const Signup: React.FC = () => {
     setGoogleLoading(true);
     try {
       const res = await signInWithGoogle();
-      if (res.success) navigate('/');
+      if (res.success) navigate(nextPath);
       else setError(res.error || 'Google sign-in failed.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'An error occurred.');
